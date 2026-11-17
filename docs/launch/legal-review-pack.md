@@ -56,6 +56,7 @@ especially: the identity provider (biometrics, ID data, deletion timing against 
 ## 5. Sign-off needed before launch
 
 - [ ] Written UK counsel opinion (G-P0, 01 §11).
+- [x] Registered with the ICO (data protection fee): **C2089949**, shown in the Terms (1.1) and both site footers. Confirm the register entry names the company that operates TRYST, and put the same number in the privacy notice.
 - [ ] DPIA complete and signed by the DPO; ICO prior consultation decided.
 - [ ] OSA risk assessments complete.
 - [ ] Terms, privacy notice, Community Rules and Safety Policy final, and versions recorded

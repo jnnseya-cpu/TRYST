@@ -16,7 +16,7 @@ Part of the [TRYST v1.1 baseline](00_README.md).
 
 ## 1. These terms, and who we are
 
-1.1 TRYST is operated by [SPV NAME] LIMITED, a company registered in England and Wales (No. [——]), registered office [——]. In these terms, "we", "us" and "our" mean that company. "You" means the person using TRYST.
+1.1 TRYST is operated by [SPV NAME] LIMITED, a company registered in England and Wales (No. [——]), registered office [——]. In these terms, "we", "us" and "our" mean that company. "You" means the person using TRYST. We are registered with the Information Commissioner's Office as a data controller, registration number C2089949. **[v1.5]** **REVIEW:** confirm the ICO registration is held by the company named here.
 
 1.2 These terms are a contract between you and us. They apply whenever you use the TRYST website, apps or any related service.
 

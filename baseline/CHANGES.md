@@ -148,3 +148,13 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 - `spec:D-74`
 - `test:go:backend/internal/profilesvc.TestWithoutAnAlarmCentreTheSafetyLineIsHiddenAndNeverClaimed`
 - `test:go:backend/internal/vendors.TestContactAlertingWithoutAnAlarmCentre`
+
+## 2026-11-17: ICO registration C2089949 shown in the Terms (1.1), both footers and the legal pack; Next.js 16.4.2 -> 16.4.6 (GHSA-mfr8-8qww-v76h; builds refused to run)
+1175 locked items. Removed 0, changed 4, added 0.
+
+**Changed:**
+
+- `build:frontend/package.json`
+- `build:site/package.json`
+- `doc:docs/launch/legal-review-pack.md`
+- `doc:docs/spec/05_Terms_of_Service_draft.md`

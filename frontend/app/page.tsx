@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
 import Link from "next/link";
+import { ICO_REGISTRATION } from "@/lib/legal";
 import QRCode from "qrcode";
 import "./landing.css";
 
@@ -268,6 +269,7 @@ export default async function Home() {
       <footer className="footer">
         <span>TRYST is for adults aged 18 and over. Not available in every country.</span>
         <span>Terms, privacy notice and safety policy are published at launch.</span>
+        <span>Registered with the Information Commissioner&rsquo;s Office: {ICO_REGISTRATION}</span>
       </footer>
     </div>
   );
