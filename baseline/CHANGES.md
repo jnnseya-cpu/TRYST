@@ -158,3 +158,24 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 - `build:site/package.json`
 - `doc:docs/launch/legal-review-pack.md`
 - `doc:docs/spec/05_Terms_of_Service_draft.md`
+
+## 2026-12-01: Automated security finding and fixing, hardened pipeline (D-75): security and CodeQL workflows, Dependabot, fuzz tests, actions and tools pinned, least-privilege tokens, SECURITY.md and security.txt, CODEOWNERS; term canonicalisation fixed (found by fuzzing)
+1179 locked items. Removed 0, changed 8, added 4.
+
+**Changed:**
+
+- `build:.github/workflows/backend.yml`
+- `build:.github/workflows/baseline.yml`
+- `build:.github/workflows/deploy.yml`
+- `build:.github/workflows/frontend.yml`
+- `build:.github/workflows/integration.yml`
+- `build:.github/workflows/shared.yml`
+- `build:.github/workflows/site.yml`
+- `doc:docs/spec/06_Decisions_and_Changes.md`
+
+**Added:**
+
+- `build:.github/workflows/codeql.yml`
+- `build:.github/workflows/security.yml`
+- `doc:docs/runbooks/security-automation.md`
+- `spec:D-75`

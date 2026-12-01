@@ -1,0 +1,44 @@
+# Automated fixes (D-75): GitHub opens a pull request whenever a dependency has a known
+# vulnerability (security updates, as soon as an advisory is published) or a new release
+# (weekly, grouped). Every pull request runs the full CI and the baseline lock; a person
+# merges it, and production still needs the deploy approval (D-28: no code reaches
+# production without review).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /backend
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    groups: { go: { patterns: ["*"], update-types: [minor, patch] } }
+    labels: [dependencies, automated]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    groups: { frontend: { patterns: ["*"], update-types: [minor, patch] } }
+    labels: [dependencies, automated]
+  - package-ecosystem: npm
+    directory: /site
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    groups: { site: { patterns: ["*"], update-types: [minor, patch] } }
+    labels: [dependencies, automated]
+  - package-ecosystem: pip
+    directory: /agents
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    labels: [dependencies, automated]
+  - package-ecosystem: cargo
+    directory: /crypto-core
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    labels: [dependencies, automated]
+  - package-ecosystem: docker
+    directories: [/backend, /frontend]
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    labels: [dependencies, automated]
+  - package-ecosystem: terraform
+    directory: /deploy/gcp/terraform
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    labels: [dependencies, automated]
+  # Keeps the pinned commit hashes of CI actions current (they never float on a tag).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/London }
+    groups: { actions: { patterns: ["*"] } }
+    labels: [dependencies, automated]

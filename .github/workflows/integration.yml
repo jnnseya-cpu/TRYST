@@ -28,10 +28,11 @@ jobs:
     defaults: { run: { working-directory: frontend } }
     env: { NEXT_TELEMETRY_DISABLED: "1" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with: { go-version-file: backend/go.mod }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: "22", check-latest: true, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
       - run: npx playwright install --with-deps chromium
@@ -41,7 +42,8 @@ jobs:
     name: Container images and infrastructure
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
       - run: docker build --pull -t tryst-api:ci backend
       - run: docker build --pull -f frontend/Dockerfile -t tryst-web:ci .
       - name: API container starts and answers its health check
@@ -62,10 +64,10 @@ jobs:
       - name: Image vulnerability scan (HIGH and CRITICAL fail the build)
         run: |
           for img in tryst-api:ci tryst-web:ci; do
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.1 \
               image --quiet --severity HIGH,CRITICAL --exit-code 1 "$img"
           done
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
       - name: Google Cloud infrastructure (deploy/gcp/terraform)
         run: |
           terraform -chdir=deploy/gcp/terraform fmt -check -recursive

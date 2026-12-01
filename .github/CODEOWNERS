@@ -1,0 +1,19 @@
+# D-75: changes to these need the owner's review once branch protection requires code owners.
+# Build, CI and deployment: the pipeline is the most valuable target for an attacker.
+/.github/                        @jnnseya-cpu
+/deploy/                         @jnnseya-cpu
+/scripts/                        @jnnseya-cpu
+/backend/Dockerfile              @jnnseya-cpu
+/frontend/Dockerfile             @jnnseya-cpu
+/backend/go.mod                  @jnnseya-cpu
+/frontend/package.json           @jnnseya-cpu
+/site/package.json               @jnnseya-cpu
+# Who can sign in and what services trust.
+/backend/internal/auth/          @jnnseya-cpu
+/backend/internal/staffauth/     @jnnseya-cpu
+/backend/internal/svcauth/       @jnnseya-cpu
+/backend/internal/identity/      @jnnseya-cpu
+/backend/internal/keys/          @jnnseya-cpu
+/backend/internal/vendorkeys/    @jnnseya-cpu
+/baseline/                       @jnnseya-cpu
+/SECURITY.md                     @jnnseya-cpu

@@ -12,8 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  id-token: write
+  contents: read # the build job gets no Google token; only the deploy jobs below ask for one
 
 concurrency:
   group: deploy
@@ -24,8 +23,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false, ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
       - name: Build the three images
         run: |
           docker build --pull -t tryst-api backend
@@ -33,7 +32,7 @@ jobs:
           docker build --pull -f frontend/Dockerfile --build-arg OPS_CONSOLE=1 -t tryst-ops .
           docker save tryst-api tryst-web tryst-ops | gzip > images.tar.gz
           tar czf deploy-files.tgz deploy scripts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release
           retention-days: 7
@@ -43,6 +42,9 @@ jobs:
 
   staging:
     needs: build
+    permissions:
+      contents: read
+      id-token: write # short-lived Google credentials (Workload Identity Federation)
     if: vars.GCP_PROJECT_STAGING != ''
     environment: staging
     runs-on: ubuntu-latest
@@ -51,18 +53,21 @@ jobs:
       ENV_NAME: staging
       DOMAIN: ${{ vars.TRYST_DOMAIN_STAGING }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: release }
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER_STAGING }}
           service_account: ${{ vars.GCP_DEPLOY_SA_STAGING }}
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
       - name: Push images and deploy
         run: tar -xzf deploy-files.tgz deploy/gcp/ci-deploy.sh && deploy/gcp/ci-deploy.sh
 
   production:
     needs: [build, staging]
+    permissions:
+      contents: read
+      id-token: write # short-lived Google credentials (Workload Identity Federation)
     if: always() && needs.build.result == 'success' && (needs.staging.result == 'success' || needs.staging.result == 'skipped') && vars.GCP_PROJECT_PROD != ''
     environment: production
     runs-on: ubuntu-latest
@@ -71,12 +76,12 @@ jobs:
       ENV_NAME: prod
       DOMAIN: ${{ vars.TRYST_DOMAIN_PROD }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: release }
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER_PROD }}
           service_account: ${{ vars.GCP_DEPLOY_SA_PROD }}
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
       - name: Push images and deploy
         run: tar -xzf deploy-files.tgz deploy/gcp/ci-deploy.sh && deploy/gcp/ci-deploy.sh

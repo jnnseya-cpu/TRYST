@@ -54,14 +54,23 @@ func digest(v any) string {
 var nonWord = regexp.MustCompile(`[^\pL\pN]+`)
 
 // CanonicalTerm folds case, accents and punctuation; the original text is kept too.
+// Decomposing can expose capitals and lower-casing can expose new marks, so it repeats until
+// the form stops changing: the same term always lands in the same topic.
 func CanonicalTerm(s string) string {
-	var b strings.Builder
-	for _, r := range norm.NFKD.String(strings.ToLower(s)) {
-		if !unicode.Is(unicode.Mn, r) {
-			b.WriteRune(r)
+	for range 4 {
+		var b strings.Builder
+		for _, r := range strings.ToLower(norm.NFKD.String(s)) {
+			if !unicode.Is(unicode.Mn, r) {
+				b.WriteRune(r)
+			}
 		}
+		next := strings.TrimSpace(nonWord.ReplaceAllString(norm.NFKD.String(b.String()), " "))
+		if next == s {
+			break
+		}
+		s = next
 	}
-	return strings.TrimSpace(nonWord.ReplaceAllString(b.String(), " "))
+	return s
 }
 
 // TopicFor maps a term to the first topic whose label or an alias it contains word for word.
