@@ -188,7 +188,7 @@
   "build:.github/workflows/shared.yml": "0eba33aedd4c09ce",
   "build:.github/workflows/site.yml": "9e45a1000924ad69",
   "build:backend/Dockerfile": "15e7cc01356e74df",
-  "build:backend/go.mod": "3bde0ff5e9781157",
+  "build:backend/go.mod": "835fbad54d00490c",
   "build:deploy/gcp/Caddyfile.vps": "c7699bbeb37a3b0c",
   "build:deploy/gcp/apply-settings.sh": "a1e408f61d0c662e",
   "build:deploy/gcp/ci-deploy.sh": "bd8a68914b33492d",

@@ -179,3 +179,10 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 - `build:.github/workflows/security.yml`
 - `doc:docs/runbooks/security-automation.md`
 - `spec:D-75`
+
+## 2026-12-01: Go 1.26.11 for GO-2026-6859 (net/http, found by the new nightly scan); Gitleaks configuration with two reviewed false positives
+1179 locked items. Removed 0, changed 1, added 0.
+
+**Changed:**
+
+- `build:backend/go.mod`

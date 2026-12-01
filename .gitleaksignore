@@ -1,0 +1,4 @@
+# Reviewed false positives, one per line as commit:file:rule:line (D-75). Never add a real secret
+# here: rotate it instead.
+# Dummy hex value in a test that checks production refuses to start without config.
+44983b7ab93599163222c0f8789a11ecdec3b8c2:backend/cmd/growth-svc/routes_test.go:generic-api-key:146

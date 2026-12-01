@@ -1,0 +1,7 @@
+# Gitleaks configuration (D-75): the default rules, plus one documented exception.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "baseline/manifest.json holds only SHA-256 fingerprints of files (scripts/baseline.py), never a value"
+paths = ['''^baseline/manifest\.json$''']
