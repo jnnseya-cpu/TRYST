@@ -64,6 +64,10 @@ func (s *Server) issueEmergencyCode(id *Identity) string {
 	return code
 }
 
+// noEmergencyHash stands in when there is no code to compare with: the same length as a
+// real one, and never equal to one.
+var noEmergencyHash = strings.Repeat("0", 64)
+
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // BlindShield keys a device-hashed contact (lowercase hex SHA-256 of the normalised
@@ -94,6 +98,11 @@ func (s *Server) ShieldKeyOf(account string) string {
 }
 
 // handleEmergencyLock locks an account with its contact and emergency code. No session.
+//
+// The code is checked first: the right code always locks, however many wrong guesses
+// anyone else has made. Only wrong codes count towards the daily limit, so a stranger who
+// knows the contact can't use the limit to stop the member locking their own account. The
+// code has 60 random bits, so guessing it is out of reach even with the limit spent.
 func (s *Server) handleEmergencyLock(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Contact string `json:"contact"`
@@ -106,35 +115,41 @@ func (s *Server) handleEmergencyLock(w http.ResponseWriter, r *http.Request) {
 	ch := contactHash(s.cfg.ContactPepper, in.Contact)
 	now := s.cfg.Now()
 	s.store.mu.Lock()
-	recent := s.rec.lockTries[ch][:0]
-	for _, t := range s.rec.lockTries[ch] {
-		if now.Sub(t) < 24*time.Hour {
-			recent = append(recent, t)
-		}
+	// The same work for known and unknown contacts: one keyed hash and one comparison,
+	// and nothing is marked for saving unless the account is actually locked.
+	acct := s.store.byContact[ch]
+	want := noEmergencyHash
+	id := s.store.identities[acct]
+	if id != nil && id.EmergencyHash != "" {
+		want = id.EmergencyHash
 	}
-	if len(recent) >= emergencyMaxPerDay {
-		s.rec.lockTries[ch] = recent
+	match := subtle.ConstantTimeCompare([]byte(want), []byte(s.emergencyHash(acct, in.Code))) == 1
+	if match && id != nil {
+		id.Locked, id.EmergencyHash = true, "" // single use; a new one comes with recovery
+		s.store.dirty[acct] = true
+		s.revokeAll(acct)
+		id.record(now, "emergency_lock", "")
+		delete(s.rec.lockTries, ch)
+		s.store.mu.Unlock()
+		if s.cfg.OnLock != nil {
+			s.cfg.OnLock(acct, true)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "received"})
+		return
+	}
+	_, tracked := s.rec.lockTries[ch]
+	tries := recent(s.rec.lockTries[ch], now, 24*time.Hour)
+	if len(tries) >= emergencyMaxPerDay || (!tracked && !s.roomForLockTries()) {
+		if tracked {
+			s.rec.lockTries[ch] = tries
+		}
 		s.store.mu.Unlock()
 		w.Header().Set("Retry-After", "86400")
 		fail(w, 429, "rate_limited", "Too many attempts. Try again tomorrow.")
 		return
 	}
-	s.rec.lockTries[ch] = append(recent, now)
-	locked := ""
-	if acct, ok := s.store.byContact[ch]; ok {
-		id := s.store.get(acct)
-		if id != nil && id.EmergencyHash != "" &&
-			subtle.ConstantTimeCompare([]byte(id.EmergencyHash), []byte(s.emergencyHash(acct, in.Code))) == 1 {
-			id.Locked, id.EmergencyHash = true, "" // single use; a new one comes with recovery
-			s.revokeAll(acct)
-			id.record(now, "emergency_lock", "")
-			locked = acct
-		}
-	}
+	s.rec.lockTries[ch] = append(tries, now)
 	s.store.mu.Unlock()
-	if locked != "" && s.cfg.OnLock != nil {
-		s.cfg.OnLock(locked, true)
-	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "received"})
 }
 

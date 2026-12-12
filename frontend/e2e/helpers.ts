@@ -1,4 +1,4 @@
-import { expect, type Browser, type Page } from "@playwright/test";
+import { expect, type Browser, type Locator, type Page } from "@playwright/test";
 import { join as pathJoin } from "node:path";
 
 export const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
@@ -64,6 +64,13 @@ export async function stepUp(page: Page) {
   const box = page.getByTestId("step-up");
   await box.getByRole("button", { name: "Confirm with passkey" }).click();
   await box.getByRole("button", { name: "Start live check" }).click();
+}
+
+/** Completes step-up if the page asks for it (a recent step-up may still cover the action). */
+export async function stepUpIfAsked(page: Page, done: Locator) {
+  const box = page.getByTestId("step-up");
+  await expect(box.or(done)).toBeVisible();
+  if (await box.isVisible()) await stepUp(page);
 }
 
 /** Gives the Article 9 consent on the Tonight page if it's asked for. */

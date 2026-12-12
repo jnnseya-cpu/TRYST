@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/jnnseya-cpu/tryst/backend/internal/metrics"
+	"github.com/jnnseya-cpu/tryst/backend/internal/store"
 )
 
 const (
@@ -215,12 +217,34 @@ func (s *Service) handleDeviceKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A new device can read every new message: never added silently, never by pushing an
+	// older device out.
 	if len(devs) >= maxDevices {
-		devs = devs[1:] // oldest device drops out; it can no longer read new messages
+		fail(w, 409, "devices_full", "You have 5 devices that can read your messages. Remove one in your account before adding another.")
+		return
+	}
+	if len(devs) > 0 && !acc.StepUp {
+		stepUpRequired(w, "let this device read your messages")
+		return
 	}
 	s.th.devices[acc.ID] = append(devs, deviceKey{ID: in.DeviceID, JWK: in.JWK, Added: s.now()})
 	s.saveDevices(r.Context(), acc.ID)
+	if len(devs) > 0 {
+		s.notify(acc.ID, "new_device", "/account")
+	}
 	writeJSON(w, 201, map[string]any{"devices": len(s.th.devices[acc.ID])})
+}
+
+// ClearDeviceKeys removes every device key of the account, so no device can read new
+// messages until it is registered again (identity calls it when all sessions are revoked:
+// burn, emergency lock, recovery).
+func (s *Service) ClearDeviceKeys(account string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.th.devices, account)
+	if err := s.st.Delete(context.Background(), "devicekeys", account); err != nil && !errors.Is(err, store.ErrNotFound) {
+		log.Printf("clear device keys failed: %v", err)
+	}
 }
 
 func (s *Service) saveDevices(ctx context.Context, acc string) {
@@ -378,7 +402,7 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	device := r.URL.Query().Get("device_id")
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	tid, days := t.ID, t.retention()
+	tid, days, frozen := t.ID, t.retention(), t.State == "frozen"
 	s.mu.Unlock()
 
 	docs, err := s.st.All(r.Context(), "msg:"+tid)
@@ -401,7 +425,7 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(b, &m) != nil {
 			continue
 		}
-		if m.expired(days, now) {
+		if m.expired(days, now) && !frozen {
 			_ = s.st.Delete(r.Context(), "msg:"+tid, id) // retention: purge on sight (and by SweepMessages)
 			continue
 		}
@@ -440,6 +464,9 @@ func (s *Service) SweepMessages(ctx context.Context) {
 	s.mu.Lock()
 	days := map[string]int{}
 	for id, t := range s.th.threads {
+		if t.State == "frozen" {
+			continue // held for the safety review: nothing expires until it ends
+		}
 		days[id] = t.retention()
 	}
 	now := s.now()
@@ -476,6 +503,10 @@ func (s *Service) handleRetention(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, maxJSON)).Decode(&in) != nil || !allowedRetention[in.Days] {
 		fail(w, 422, "validation_failed", "Choose 7, 30 or 90 days.")
+		return
+	}
+	if t.State == "frozen" {
+		fail(w, 409, "thread_frozen", "This conversation is being reviewed by our safety team, so its messages can't be changed until the review ends.")
 		return
 	}
 	t.Retention[acc.ID] = in.Days

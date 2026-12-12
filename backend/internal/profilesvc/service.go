@@ -33,8 +33,9 @@ import (
 
 const (
 	MaxUploadBytes = 8 << 20 // 8 MB per photo
-	MaxPixels      = 40_000_000
-	maxJSON        = 16 << 10
+	// MaxPixels caps one decode (about 100 MB as RGBA); decodeSlots caps how many run at once.
+	MaxPixels = 24_000_000
+	maxJSON   = 16 << 10
 )
 
 // Authenticator is satisfied by *identity.Server.
@@ -70,6 +71,9 @@ type memberProfile struct {
 	// Introductions (intro.go).
 	Vector        *Vector  `json:",omitempty"`
 	VectorHistory []Vector `json:",omitempty"`
+	// Area changes (areas.go): when the area was last changed, and recent former areas.
+	AreaSetAt   time.Time  `json:",omitempty"`
+	AreaHistory []areaHold `json:",omitempty"`
 }
 
 // Service is the HTTP handler.
@@ -124,7 +128,18 @@ type Service struct {
 	Plan       func(account string) string
 	SpendKeys  func(ctx context.Context, account, intent string, n int) error
 	RefundKeys func(ctx context.Context, account, intent string)
-	in         *introState
+	// VendorRef is the pseudonymous reference the face-match provider holds for an account
+	// (the one used at enrolment). Nil: the account id, which the identity provider already
+	// holds from liveness. Photo vendors are never sent anything else about the member.
+	VendorRef func(account string) string
+	in        *introState
+}
+
+func (s *Service) vendorRef(account string) string {
+	if s.VendorRef != nil {
+		return s.VendorRef(account)
+	}
+	return account
 }
 
 // New returns the service. env "prod" refuses DevModerator.
@@ -461,6 +476,25 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request) {
 			fail(w, 422, "validation_failed", "Choose an area from the list.")
 			return
 		}
+		if p.AreaID != "" && *in.AreaID != p.AreaID {
+			now := s.now()
+			if next := p.AreaSetAt.Add(areaCooldown); now.Before(next) {
+				fail(w, 429, "area_cooldown", "You can change your area once a week. You can change it again from "+next.In(ukTime).Format("2 January")+".")
+				return
+			}
+			p.AreaHistory = append(p.AreaHistory, areaHold{AreaID: p.AreaID, Until: now})
+			cut := now.Add(-areaMemory)
+			kept := p.AreaHistory[:0]
+			for _, h := range p.AreaHistory {
+				if h.Until.After(cut) {
+					kept = append(kept, h)
+				}
+			}
+			p.AreaHistory = kept
+		}
+		if *in.AreaID != p.AreaID {
+			p.AreaSetAt = s.now()
+		}
 		p.AreaID = *in.AreaID
 	}
 	if in.CityOnly != nil {
@@ -469,14 +503,23 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.ownerView(acc, p))
 }
 
+// decodeSlots bounds concurrent image decodes, so a burst of uploads can't exhaust memory.
+var decodeSlots = make(chan struct{}, 2)
+
 // strip decodes and re-encodes the image, which removes every metadata block.
-func strip(raw []byte) ([]byte, string, error) {
+func strip(ctx context.Context, raw []byte) ([]byte, string, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || (format != "jpeg" && format != "png") {
 		return nil, "", errors.New("format")
 	}
-	if cfg.Width*cfg.Height > MaxPixels || cfg.Width < 200 || cfg.Height < 200 {
+	if cfg.Width < 200 || cfg.Height < 200 || cfg.Width > MaxPixels/200 || cfg.Height > MaxPixels/200 || cfg.Width*cfg.Height > MaxPixels {
 		return nil, "", errors.New("size")
+	}
+	select {
+	case decodeSlots <- struct{}{}:
+		defer func() { <-decodeSlots }()
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -534,11 +577,23 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	checks, err := s.mod.Check(context.Background(), acc.ID, raw)
+	// Provenance labels are read here, from the file as sent. Everything else works on the
+	// re-encoded copy: vendors never receive the original file's metadata (location, device).
+	provenance := profile.ReadProvenance(raw)
+	data, ctype, err := strip(r.Context(), raw)
+	if err != nil {
+		reason := "Please upload a JPEG or PNG photo at least 200 × 200 pixels."
+		if d := profile.Moderate(profile.Checks{DetectorRan: true, Provenance: provenance}, 1, false); d.Outcome == profile.Reject {
+			reason = d.Reason
+		}
+		fail(w, 422, "photo_refused", reason)
+		return
+	}
+	checks, err := s.mod.Check(context.Background(), s.vendorRef(acc.ID), data)
 	if err != nil {
 		checks = profile.Checks{DetectorRan: false} // vendor error: fail closed to review
 	}
-	checks.Provenance = profile.ReadProvenance(raw)
+	checks.Provenance = provenance
 	d := profile.Moderate(checks, 1, false)
 	if d.Outcome == profile.Reject || d.Outcome == profile.Report {
 		// Never stored. A known child-abuse image match also opens a suspected-minor case
@@ -548,11 +603,6 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
 			s.OnSignal("", "system:photo_hash", acc.ID, "csam_hash")
 		}
 		fail(w, 422, "photo_refused", d.Reason)
-		return
-	}
-	data, ctype, err := strip(raw)
-	if err != nil {
-		fail(w, 422, "photo_refused", "Please upload a JPEG or PNG photo at least 200 × 200 pixels.")
 		return
 	}
 	mainD := profile.Moderate(checks, 1, true)

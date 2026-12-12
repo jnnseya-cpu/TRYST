@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,6 +31,7 @@ const (
 	headerCaller = "X-Svc-Caller"
 	headerTime   = "X-Svc-Timestamp"
 	headerSig    = "X-Svc-Signature"
+	headerNonce  = "X-Svc-Nonce"
 	window       = 2 * time.Minute
 	maxBody      = 8 << 20
 )
@@ -36,11 +39,19 @@ const (
 // ErrMinSecret is returned for secrets that are too short to be safe.
 var ErrMinSecret = errors.New("svcauth: secret must be at least 32 bytes")
 
-func digest(secret []byte, caller, ts, method, target string, body []byte) string {
+// digest signs a call. v2 adds a one-time nonce, so a captured call can't be replayed
+// within the time window (D-76).
+func digest(secret []byte, caller, ts, nonce, method, target string, body []byte) string {
 	bh := sha256.Sum256(body)
 	m := hmac.New(sha256.New, secret)
-	fmt.Fprintf(m, "%s\n%s\n%s\n%s\n%s", caller, ts, method, target, hex.EncodeToString(bh[:]))
-	return "v1=" + hex.EncodeToString(m.Sum(nil))
+	fmt.Fprintf(m, "%s\n%s\n%s\n%s\n%s\n%s", caller, ts, nonce, method, target, hex.EncodeToString(bh[:]))
+	return "v2=" + hex.EncodeToString(m.Sum(nil))
+}
+
+func newNonce() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // Client calls another service's internal API.
@@ -96,7 +107,9 @@ func (c *Client) Raw(ctx context.Context, method, path string, in any) ([]byte, 
 	ts := strconv.FormatInt(now().Unix(), 10)
 	req.Header.Set(headerCaller, c.Caller)
 	req.Header.Set(headerTime, ts)
-	req.Header.Set(headerSig, digest(c.Secret, c.Caller, ts, method, req.URL.RequestURI(), body))
+	nonce := newNonce()
+	req.Header.Set(headerNonce, nonce)
+	req.Header.Set(headerSig, digest(c.Secret, c.Caller, ts, nonce, method, req.URL.RequestURI(), body))
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -127,15 +140,40 @@ type Verifier struct {
 	// receiver with the old one here, then switch the sender, then remove this).
 	Previous map[string][]byte
 	Now      func() time.Time
+
+	mu   sync.Mutex
+	seen map[string]time.Time // signatures accepted inside the window: each is good once
 }
 
-func (v *Verifier) valid(caller, sig, ts, method, target string, body []byte) bool {
+func (v *Verifier) valid(caller, sig, ts, nonce, method, target string, body []byte) bool {
 	for _, set := range []map[string][]byte{v.Secrets, v.Previous} {
-		if sec, ok := set[caller]; ok && hmac.Equal([]byte(sig), []byte(digest(sec, caller, ts, method, target, body))) {
+		if sec, ok := set[caller]; ok && hmac.Equal([]byte(sig), []byte(digest(sec, caller, ts, nonce, method, target, body))) {
 			return true
 		}
 	}
 	return false
+}
+
+// fresh records a verified signature and reports whether it was new. Entries leave once
+// the window has passed, after which the timestamp check refuses the call anyway.
+func (v *Verifier) fresh(sig string, now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.seen == nil {
+		v.seen = map[string]time.Time{}
+	}
+	if len(v.seen) > 1024 {
+		for k, t := range v.seen {
+			if now.Sub(t) > 2*window {
+				delete(v.seen, k)
+			}
+		}
+	}
+	if _, dup := v.seen[sig]; dup {
+		return false
+	}
+	v.seen[sig] = now
+	return true
 }
 
 // Wrap returns a handler that rejects unsigned, mis-signed or stale calls with 401 and
@@ -144,17 +182,30 @@ func (v *Verifier) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller := r.Header.Get(headerCaller)
 		ts := r.Header.Get(headerTime)
+		nonce := r.Header.Get(headerNonce)
+		sig := r.Header.Get(headerSig)
 		n, err := strconv.ParseInt(ts, 10, 64)
 		now := time.Now
 		if v.Now != nil {
 			now = v.Now
 		}
-		body, rerr := io.ReadAll(io.LimitReader(r.Body, maxBody))
-		d := now().Sub(time.Unix(n, 0))
-		if err != nil || rerr != nil || d > window || d < -window ||
-			!v.valid(caller, r.Header.Get(headerSig), ts, r.Method, r.URL.RequestURI(), body) {
+		deny := func() {
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "unauthorised", http.StatusUnauthorized)
+		}
+		// Cheap checks first: nothing is read from an unknown caller or a stale call (D-76).
+		d := now().Sub(time.Unix(n, 0))
+		_, known := v.Secrets[caller]
+		if _, prev := v.Previous[caller]; prev {
+			known = true
+		}
+		if err != nil || d > window || d < -window || !known || len(nonce) != 32 || len(sig) > 80 {
+			deny()
+			return
+		}
+		body, rerr := io.ReadAll(io.LimitReader(r.Body, maxBody))
+		if rerr != nil || !v.valid(caller, sig, ts, nonce, r.Method, r.URL.RequestURI(), body) || !v.fresh(sig, now()) {
+			deny()
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))

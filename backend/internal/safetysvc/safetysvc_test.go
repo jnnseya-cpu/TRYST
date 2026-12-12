@@ -92,18 +92,20 @@ func (p prefixed) All(ctx context.Context, k string) (map[string][]byte, error) 
 }
 
 const (
-	tokMod1 = "mod-one-token-0123456789"
-	tokMod2 = "mod-two-token-0123456789"
-	tokLead = "lead-token-0123456789abc"
+	tokMod1  = "mod-one-token-0123456789"
+	tokMod2  = "mod-two-token-0123456789"
+	tokLead  = "lead-token-0123456789abc"
+	tokLead2 = "lead-two-token-012345678"
 )
 
 func hashTok(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 
 func devStaff() StaffAuth {
 	return StaffAuth{Env: "dev", DevTokens: map[string]Staff{
-		hashTok(tokMod1): {ID: "mod1", Roles: []string{"moderator"}},
-		hashTok(tokMod2): {ID: "mod2", Roles: []string{"moderator"}},
-		hashTok(tokLead): {ID: "lead1", Roles: []string{"lead"}},
+		hashTok(tokMod1):  {ID: "mod1", Roles: []string{"moderator"}},
+		hashTok(tokMod2):  {ID: "mod2", Roles: []string{"moderator"}},
+		hashTok(tokLead):  {ID: "lead1", Roles: []string{"lead"}},
+		hashTok(tokLead2): {ID: "lead2", Roles: []string{"lead"}},
 	}}
 }
 
@@ -386,7 +388,16 @@ func TestAppealNeedsDifferentReviewerAndRestores(t *testing.T) {
 			t.Fatalf("involved reviewer %s: %d", tok[:4], w.Code)
 		}
 	}
+	// Overturning a permanent removal takes two leads (D-76): the first only proposes it,
+	// and the same lead can't finalise it.
 	w, _ := g.do("POST", "/ops/v1/cases/"+id+"/appeal", "", tokLead, map[string]any{"member_wins": true, "reason": "Context shows a quote"})
+	if w.Code != 200 || g.dir.get("bob") != "permanent" {
+		t.Fatalf("proposal: %d standing=%q", w.Code, g.dir.get("bob"))
+	}
+	if w, _ := g.do("POST", "/ops/v1/cases/"+id+"/appeal", "", tokLead, map[string]any{"member_wins": true, "reason": "Context shows a quote"}); w.Code != 403 || g.dir.get("bob") != "permanent" {
+		t.Fatalf("same lead finalised: %d standing=%q", w.Code, g.dir.get("bob"))
+	}
+	w, _ = g.do("POST", "/ops/v1/cases/"+id+"/appeal", "", tokLead2, map[string]any{"member_wins": true, "reason": "Agree, it's a quote"})
 	if w.Code != 200 || g.dir.get("bob") != "good" {
 		t.Fatalf("overturn: %d standing=%q", w.Code, g.dir.get("bob"))
 	}

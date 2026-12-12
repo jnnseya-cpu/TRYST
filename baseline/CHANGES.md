@@ -186,3 +186,87 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 **Changed:**
 
 - `build:backend/go.mod`
+
+## 2026-12-12: D-76 security deep dive: deploy trust narrowed to main/this repo/env/workflow; container and metadata isolation; encrypted streaming backups; Cloud Armor limits; staff console cross-site guard, second-lead rules, MAC'd audit chain, replay-proof internal calls; sign-in, member-data and browser hardening with regression tests
+1236 locked items. Removed 0, changed 18, added 57.
+
+**Changed:**
+
+- `build:.github/workflows/deploy.yml`
+- `build:deploy/gcp/ci-deploy.sh`
+- `build:deploy/gcp/compose.yml`
+- `build:deploy/gcp/deploy.sh`
+- `build:deploy/gcp/fetch-secrets.sh`
+- `build:deploy/gcp/offsite-backup.sh`
+- `build:deploy/gcp/setup.sh`
+- `build:deploy/gcp/terraform/iam.tf`
+- `build:deploy/gcp/terraform/lb.tf`
+- `build:deploy/gcp/terraform/variables.tf`
+- `build:deploy/gcp/vm-startup.sh`
+- `build:frontend/next.config.ts`
+- `build:scripts/backup.sh`
+- `build:scripts/restore-drill.sh`
+- `build:site/vercel.json`
+- `doc:docs/runbooks/security-automation.md`
+- `doc:docs/spec/06_Decisions_and_Changes.md`
+- `post:partner-shield.md`
+
+**Added:**
+
+- `spec:D-76`
+- `test:go:backend/internal/commercesvc.TestReversalRecordsDebtAndPartialRefundsAccumulate`
+- `test:go:backend/internal/growthsignals.TestWeekKeyIsNeverStored`
+- `test:go:backend/internal/identity.TestEmergencyLockCannotBeBlockedByStranger`
+- `test:go:backend/internal/identity.TestEndedAndExpiredRecoveriesAreDeleted`
+- `test:go:backend/internal/identity.TestEraseRemovesChecksAndRecoveries`
+- `test:go:backend/internal/identity.TestFaceCheckWindowOutlastsAttempt`
+- `test:go:backend/internal/identity.TestFaceChecksRespectWithdrawnConsent`
+- `test:go:backend/internal/identity.TestFlushCannotResurrectErasedAccount`
+- `test:go:backend/internal/identity.TestForgedUserHandleCannotLockOut`
+- `test:go:backend/internal/identity.TestIdleSessionNotRevivedAfterRestart`
+- `test:go:backend/internal/identity.TestPendingStateIsSweptAndCapped`
+- `test:go:backend/internal/identity.TestProviderErrorIsNotAFailedSignIn`
+- `test:go:backend/internal/identity.TestRecoveryBeginLimitIsPerCaller`
+- `test:go:backend/internal/identity.TestRevokingDeviceEndsItsSessions`
+- `test:go:backend/internal/identity.TestSessionsRevokedHook`
+- `test:go:backend/internal/identity.TestSignUpPhonesUKAndIrelandOnly`
+- `test:go:backend/internal/identity.TestWrongEmergencyCodeWritesNothing`
+- `test:go:backend/internal/meet.TestRightPINResetsWrongCountBeforeLockout`
+- `test:go:backend/internal/meet.TestWrongPINsEscalateAsDuress`
+- `test:go:backend/internal/opsguard.TestAllowed`
+- `test:go:backend/internal/opsguard.TestRefuseFrom`
+- `test:go:backend/internal/profilesvc.TestAccountLimit`
+- `test:go:backend/internal/profilesvc.TestAreaAndIntakeChangesAreLimited`
+- `test:go:backend/internal/profilesvc.TestCityOnlyShowsCityLevelDistance`
+- `test:go:backend/internal/profilesvc.TestCouplePartnerIsHeldToStage0Gates`
+- `test:go:backend/internal/profilesvc.TestDeviceKeysNeedStepUpAndNeverEvict`
+- `test:go:backend/internal/profilesvc.TestDissolvedPartnerLosesHandshake`
+- `test:go:backend/internal/profilesvc.TestEraseKeepsCounterpartSafety`
+- `test:go:backend/internal/profilesvc.TestEraseKeepsFrozenThreadUnderHold`
+- `test:go:backend/internal/profilesvc.TestFrozenThreadIsHeld`
+- `test:go:backend/internal/profilesvc.TestHandshakeKeepsItsVetoMode`
+- `test:go:backend/internal/profilesvc.TestHiddenAreaSurvivesAMove`
+- `test:go:backend/internal/profilesvc.TestHugeDimensionsRefusedBeforeDecode`
+- `test:go:backend/internal/profilesvc.TestPINGuessingEscalatesAsDuress`
+- `test:go:backend/internal/profilesvc.TestPanicIsDedupedAndValidated`
+- `test:go:backend/internal/profilesvc.TestSafetyRestartNeedsCurrentPIN`
+- `test:go:backend/internal/profilesvc.TestSlateIsCappedPerDay`
+- `test:go:backend/internal/profilesvc.TestTonightHandlesAreSeparateAndRadiusBound`
+- `test:go:backend/internal/profilesvc.TestVendorsGetStrippedBytesAndPseudonym`
+- `test:go:backend/internal/safetysvc.TestOpsRefusesCrossSitePosts`
+- `test:go:backend/internal/safetysvc.TestSensitiveVendorKeyNeedsSecondLead`
+- `test:go:backend/internal/staffauth.TestAccessAndHeaderProxyAreExclusive`
+- `test:go:backend/internal/svcauth.TestReplayRefused`
+- `test:web:frontend/e2e/messages-hardening.spec.ts: messages: a device key the member hasn't seen is held back until they confirm`
+- `test:web:frontend/e2e/messages-hardening.spec.ts: messages: a malformed message from a modified client can't break the conversation`
+- `test:web:frontend/test/payload.test.ts: accepts well-formed text and meet payloads`
+- `test:web:frontend/test/payload.test.ts: lists every readable string for the safety check`
+- `test:web:frontend/test/payload.test.ts: rejects anything a modified client could use to break rendering`
+- `test:web:frontend/test/pins.test.ts: does not flag removals`
+- `test:web:frontend/test/pins.test.ts: flags an added device and a replaced key until acknowledged`
+- `test:web:frontend/test/pins.test.ts: pins silently on first use, including before the other member has a device`
+- `test:web:frontend/test/quickExit.test.ts: ends the server session with a keepalive request before leaving`
+- `test:web:frontend/test/quickExit.test.ts: skips the logout call when signed out, and still leaves if fetch throws`
+- `test:web:site/test/render.test.ts: drops raw block and inline HTML`
+- `test:web:site/test/render.test.ts: escapes < in JSON-LD`
+- `test:web:site/test/render.test.ts: keeps ordinary Markdown and escapes text`

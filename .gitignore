@@ -28,3 +28,5 @@ site/public/brand/
 site/app/brand-tokens.css
 site/out/
 .e2e-growth-svc
+deploy/gcp/prod.conf
+deploy/gcp/staging.conf

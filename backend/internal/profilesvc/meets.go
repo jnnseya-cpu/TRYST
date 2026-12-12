@@ -55,6 +55,9 @@ type safetySession struct {
 	salt       []byte
 	Ended      bool
 	Started    time.Time
+	// Hidden: the member was told check-ins stopped, but a duress PIN (or too many wrong
+	// PINs) means they haven't. It looks ended to anyone holding the phone.
+	Hidden bool
 }
 
 // Alerting delivers escalations. Production: SMS/email to the trusted contact and the
@@ -144,10 +147,20 @@ func (l *LogAlerting) Emergency(_ context.Context, a meet.Alert) error {
 type meetState struct {
 	meets    map[string]*meetRecord
 	sessions map[string]*safetySession // meet|member
+	panics   map[string]panicRecord    // member -> last emergency dispatch
 }
 
+type panicRecord struct {
+	ID string
+	At time.Time
+}
+
+// panicDedupe: one emergency dispatch per member in this window. Repeated presses within it
+// are answered with the alert already raised.
+const panicDedupe = 10 * time.Minute
+
 func newMeetState() *meetState {
-	return &meetState{meets: map[string]*meetRecord{}, sessions: map[string]*safetySession{}}
+	return &meetState{meets: map[string]*meetRecord{}, sessions: map[string]*safetySession{}, panics: map[string]panicRecord{}}
 }
 
 func randHex(n int) string {
@@ -182,6 +195,7 @@ func (s *Service) loadMeets(ctx context.Context) error {
 type savedSafety struct {
 	Meet, Member, Alias string
 	SafetyLine          bool
+	Hidden              bool `json:",omitempty"`
 	Started             time.Time
 	Trusted             []byte `json:",omitempty"`
 	State               meet.State
@@ -197,7 +211,7 @@ func (s *Service) saveSafety(ctx context.Context, ss *safetySession) {
 		}
 		return
 	}
-	doc := savedSafety{Meet: ss.Meet, Member: ss.Member, Alias: ss.Alias, SafetyLine: ss.SafetyLine, Started: ss.Started, State: ss.sess.State()}
+	doc := savedSafety{Meet: ss.Meet, Member: ss.Member, Alias: ss.Alias, SafetyLine: ss.SafetyLine, Hidden: ss.Hidden, Started: ss.Started, State: ss.sess.State()}
 	if ss.Trusted != "" {
 		sealed, err := s.vault.Seal(ctx, ss.Member, []byte(ss.Trusted), []byte("safety:"+safetyKey(ss)))
 		if err != nil {
@@ -224,7 +238,7 @@ func (s *Service) loadSafety(ctx context.Context) error {
 		if json.Unmarshal(b, &d) != nil {
 			continue
 		}
-		ss := &safetySession{Meet: d.Meet, Member: d.Member, Alias: d.Alias, SafetyLine: d.SafetyLine, Started: d.Started,
+		ss := &safetySession{Meet: d.Meet, Member: d.Member, Alias: d.Alias, SafetyLine: d.SafetyLine, Hidden: d.Hidden, Started: d.Started,
 			sess: meet.Resume(d.State), salt: d.State.Salt}
 		if len(d.Trusted) > 0 {
 			pt, err := s.vault.Open(ctx, d.Member, d.Trusted, []byte("safety:"+k))
@@ -247,6 +261,13 @@ func (s *Service) meetFor(w http.ResponseWriter, me, id string) (*meetRecord, *t
 		return nil, nil
 	}
 	t, ok := s.th.threads[m.Thread]
+	if !ok {
+		// The other member erased their account: the meet stays for a member whose own
+		// check-ins are still running, until they end.
+		if ss := s.mt.sessions[id+"|"+me]; ss != nil && !ss.Ended {
+			return m, nil
+		}
+	}
 	if !ok || !t.has(me) {
 		fail(w, 404, "not_found", "Not found")
 		return nil, nil
@@ -289,7 +310,7 @@ func (s *Service) handleProposeMeet(w http.ResponseWriter, r *http.Request) {
 func (s *Service) meetView(me string, m *meetRecord) map[string]any {
 	v := map[string]any{"id": m.ID, "thread": m.Thread, "start": m.Start, "end": m.End, "state": m.State, "mine": m.Proposer == me,
 		"safety_line_available": !s.NoSafetyLine}
-	if ss, ok := s.mt.sessions[m.ID+"|"+me]; ok && !ss.Ended {
+	if ss, ok := s.mt.sessions[m.ID+"|"+me]; ok && !ss.Ended && !ss.Hidden {
 		v["safety_active"] = true
 		v["safety_line"] = ss.SafetyLine
 	}
@@ -365,6 +386,7 @@ func (s *Service) handleSafetyStart(w http.ResponseWriter, r *http.Request) {
 		DuressPIN    string `json:"duress_pin"`
 		Trusted      string `json:"trusted_contact"`
 		SafetyLine   bool   `json:"safety_line"`
+		CurrentPIN   string `json:"current_pin"` // needed to replace check-ins already running
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, maxJSON)).Decode(&in) != nil {
 		fail(w, 422, "validation_failed", "Check the details and try again.")
@@ -399,6 +421,25 @@ func (s *Service) handleSafetyStart(w http.ResponseWriter, r *http.Request) {
 		plan.Start = m.Start
 	} else {
 		plan.Start = start
+	}
+	// Check-ins already running can only be replaced with the current check-in PIN, so
+	// someone holding the phone can't swap in their own PINs and contact. The duress PIN
+	// here looks like it worked, and raises the alarm on the plan it replaces.
+	if old, ok := s.mt.sessions[m.ID+"|"+acc.ID]; ok && !old.Ended && !old.Hidden {
+		if in.CurrentPIN == "" {
+			fail(w, 409, "safety_running", "Check-ins are already running for this meet. Enter your check-in PIN to change them.")
+			return
+		}
+		switch old.sess.Verify(in.CurrentPIN, start) {
+		case meet.PINWrong:
+			s.saveSafety(r.Context(), old)
+			fail(w, 422, "pin_mismatch", "That PIN didn't match. Try again.")
+			return
+		case meet.PINDuress:
+			s.tickSession(r.Context(), old, start) // alerts go out now, to the plan's own contact
+		default:
+			s.endSession(old)
+		}
 	}
 	alias := p.DisplayName
 	ss := &safetySession{Meet: m.ID, Member: acc.ID, Alias: alias, Trusted: in.Trusted, SafetyLine: in.SafetyLine,
@@ -441,26 +482,39 @@ func (s *Service) handleCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
+	if ss.Hidden {
+		// Looks ended. The member's real PIN with "end" quietly ends it; the answer is the
+		// same whatever was entered.
+		if in.End && ss.sess.End(in.PIN, now) == meet.PINOK {
+			s.endSession(ss)
+		}
+		s.saveSafety(r.Context(), ss)
+		fail(w, 404, "not_found", "No check-ins running for this meet.")
+		return
+	}
+	ended := map[string]any{"message": "Glad you're safe. Check-ins have stopped.", "ended": true}
 	if in.End {
-		if ss.sess.End(in.PIN) {
+		switch ss.sess.End(in.PIN, now) {
+		case meet.PINOK:
 			s.endSession(ss)
 			s.saveSafety(r.Context(), ss)
-			writeJSON(w, 200, map[string]any{"message": "Glad you're safe. Check-ins have stopped.", "ended": true})
-			return
+			writeJSON(w, 200, ended)
+		case meet.PINDuress:
+			// The duress PIN, or one wrong PIN too many: must not end anything, and must look
+			// like a normal end.
+			ss.Hidden = true
+			s.tickSession(r.Context(), ss, now)
+			s.saveSafety(r.Context(), ss)
+			writeJSON(w, 200, ended)
+		default:
+			s.saveSafety(r.Context(), ss)
+			fail(w, 422, "pin_mismatch", "That PIN didn't match. Try again.")
 		}
-		// A duress PIN at "end" must not end anything, and must look like a normal reply.
-		msg := ss.sess.CheckIn(in.PIN, now)
-		if msg != "Thanks, checked in." {
-			fail(w, 422, "pin_mismatch", msg)
-			return
-		}
-		s.tickSession(r.Context(), ss, now)
-		s.saveSafety(r.Context(), ss)
-		writeJSON(w, 200, map[string]any{"message": "Glad you're safe. Check-ins have stopped.", "ended": true})
 		return
 	}
 	msg := ss.sess.CheckIn(in.PIN, now)
 	if msg != "Thanks, checked in." {
+		s.saveSafety(r.Context(), ss)
 		fail(w, 422, "pin_mismatch", msg)
 		return
 	}
@@ -472,6 +526,22 @@ func (s *Service) handleCheckIn(w http.ResponseWriter, r *http.Request) {
 func (s *Service) endSession(ss *safetySession) {
 	ss.Ended = true
 	ss.Trusted = "" // contact details deleted when the meet ends
+	// The meet outlived the other member's erasure only for this plan: it goes now.
+	if m := s.mt.meets[ss.Meet]; m != nil && s.th.threads[m.Thread] == nil && !s.otherSessionRunning(ss) {
+		delete(s.mt.meets, m.ID)
+		if err := s.st.Delete(context.Background(), "meet", m.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			log.Printf("delete meet failed: %v", err)
+		}
+	}
+}
+
+func (s *Service) otherSessionRunning(ss *safetySession) bool {
+	for _, o := range s.mt.sessions {
+		if o != ss && o.Meet == ss.Meet && !o.Ended {
+			return true
+		}
+	}
+	return false
 }
 
 // POST /v1/safety/panic {meet_id?, lat?, lon?}: emergency. Exact location is accepted here
@@ -489,20 +559,35 @@ func (s *Service) handlePanic(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, maxJSON)).Decode(&in)
 	loc := "not shared"
-	if in.Lat != nil && in.Lon != nil {
+	// Out-of-range coordinates are dropped, never passed on; the alert still goes.
+	if in.Lat != nil && in.Lon != nil && *in.Lat >= -90 && *in.Lat <= 90 && *in.Lon >= -180 && *in.Lon <= 180 {
 		loc = strings.TrimRight(strings.TrimRight(jsonNum(*in.Lat), "0"), ".") + "," + strings.TrimRight(strings.TrimRight(jsonNum(*in.Lon), "0"), ".")
 	}
-	a := meet.Alert{ID: "al_" + randHex(8), Reason: "panic", MemberAlias: p.DisplayName, Location: loc, Started: s.now()}
+	now := s.now()
+	reply := map[string]any{"call": "999", "silent_solution": "If you can't speak, dial 999, then press 55 when asked.",
+		"safety_line": !s.NoSafetyLine}
+	if prev, ok := s.mt.panics[acc.ID]; ok && now.Sub(prev.At) < panicDedupe {
+		// Already raised: one emergency dispatch per member per 10 minutes.
+		if prev.ID != "" {
+			reply["alert"] = prev.ID
+		}
+		writeJSON(w, 200, reply)
+		return
+	}
+	a := meet.Alert{ID: "al_" + randHex(8), Reason: "panic", MemberAlias: p.DisplayName, Location: loc, Started: now}
 	if ss, ok := s.mt.sessions[in.Meet+"|"+acc.ID]; ok && !ss.Ended {
 		ss.sess.Panic()
-		s.tickSession(r.Context(), ss, s.now())
+		s.tickSession(r.Context(), ss, now)
 		s.saveSafety(r.Context(), ss)
 	}
+	rec := panicRecord{At: now}
 	if !s.NoSafetyLine {
 		s.dispatch("emergency", "safety.panic", acc.ID, func(ctx context.Context) error { return s.Alerts.Emergency(ctx, a) })
+		rec.ID = a.ID
+		reply["alert"] = a.ID
 	}
-	writeJSON(w, 200, map[string]any{"alert": a.ID, "call": "999", "silent_solution": "If you can't speak, dial 999, then press 55 when asked.",
-		"safety_line": !s.NoSafetyLine})
+	s.mt.panics[acc.ID] = rec
+	writeJSON(w, 200, reply)
 }
 
 func jsonNum(f float64) string {
@@ -585,5 +670,18 @@ func (s *Service) SweepSafety(ctx context.Context) {
 	now := s.now()
 	for _, ss := range s.mt.sessions {
 		s.tickSession(ctx, ss, now)
+		// A plan that only looks ended has raised its alarm already; it goes a day after
+		// the meet window, with its contact details.
+		if ss.Hidden && !ss.Ended {
+			if m := s.mt.meets[ss.Meet]; m == nil || now.After(m.End.Add(24*time.Hour)) {
+				s.endSession(ss)
+				s.saveSafety(ctx, ss)
+			}
+		}
+	}
+	for id, p := range s.mt.panics {
+		if now.Sub(p.At) >= panicDedupe {
+			delete(s.mt.panics, id)
+		}
 	}
 }

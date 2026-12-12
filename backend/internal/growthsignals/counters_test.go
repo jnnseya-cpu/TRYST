@@ -64,3 +64,24 @@ func TestOnlyCompleteWeeksAboveTheCohortFloorLeave(t *testing.T) {
 	var nilCounters *Counters
 	nilCounters.Inc(TonightStart, "London", "acc-1") // a platform without counters does nothing
 }
+
+// The weekly key is derived from the server secret and never written to the database, and
+// a restart with the same secret still counts a member once (D-76).
+func TestWeekKeyIsNeverStored(t *testing.T) {
+	st := store.NewMemory()
+	now := time.Date(2026, 11, 4, 15, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	c := New(context.Background(), st, clock)
+	c.SetSecret([]byte("server-secret-0123456789abcdef01"))
+	c.Inc(TonightStart, "London", "acc-1")
+	b, _ := st.Get(context.Background(), kind, docID)
+	if strings.Contains(string(b), `"key"`) {
+		t.Fatalf("week key stored: %s", b)
+	}
+	c2 := New(context.Background(), st, clock)
+	c2.SetSecret([]byte("server-secret-0123456789abcdef01"))
+	c2.Inc(TonightStart, "London", "acc-1")
+	if c2.n["2026-11-02|tonight_start|London"] != 1 {
+		t.Fatalf("counted twice after restart: %v", c2.n)
+	}
+}

@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { getToken, problemTitle, setToken } from "@/lib/api";
-import { forgetDevice } from "@/lib/e2ee";
+import { getToken, problemTitle } from "@/lib/api";
+import { wipeDevice } from "@/lib/wipe";
 import { StepUp } from "@/components/StepUp";
 
 const PHRASE = "delete my account";
@@ -47,14 +47,7 @@ export function DataRights() {
       setBusy(false);
       return setMsg(problemTitle(body));
     }
-    await forgetDevice();
-    setToken(null);
-    try {
-      localStorage.clear();
-      sessionStorage.clear();
-    } catch {
-      /* ignore */
-    }
+    await wipeDevice();
     window.location.replace(`/deleted?job=${encodeURIComponent(body.deletion_job_id)}`);
   }
 

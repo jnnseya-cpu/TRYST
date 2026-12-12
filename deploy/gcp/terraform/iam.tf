@@ -20,8 +20,16 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.repository" = "assertion.repository"
     "attribute.ref"        = "assertion.ref"
   }
-  # Only this repository's main branch can deploy.
-  attribute_condition = "assertion.repository == '${var.github_repo}' && assertion.ref == 'refs/heads/main'"
+  # Only the deploy workflow on this repository's main branch, running in this environment's
+  # GitHub Environment (so production needs its approval), can deploy (D-76). The numeric
+  # repository id can't be taken over by renaming or re-creating a repository.
+  attribute_condition = join(" && ", [
+    "assertion.repository_id == '${var.github_repo_id}'",
+    "assertion.repository == '${var.github_repo}'",
+    "assertion.ref == 'refs/heads/main'",
+    "assertion.environment == '${var.env == "prod" ? "production" : "staging"}'",
+    "assertion.job_workflow_ref == '${var.github_repo}/.github/workflows/deploy.yml@refs/heads/main'",
+  ])
   oidc { issuer_uri = "https://token.actions.githubusercontent.com" }
 }
 

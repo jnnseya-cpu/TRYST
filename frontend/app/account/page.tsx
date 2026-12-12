@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { Shell } from "@/components/Shell";
 import { api, getToken, setToken } from "@/lib/api";
-import { forgetDevice } from "@/lib/e2ee";
 import { notices } from "@/lib/notify";
+import { wipeDevice } from "@/lib/wipe";
 import { DataRights } from "./DataRights";
 import { Devices } from "./Devices";
 import { Consents } from "./Consents";
@@ -41,16 +41,17 @@ export default function Account() {
     window.location.assign("/");
   }
 
+  /** Signs this session out and removes this device's keys, notifications and stored data. */
+  async function signOutAndForget() {
+    const token = getToken();
+    await wipeDevice(); // uses the session first to drop this browser's push endpoint
+    await api("/v1/auth/logout", { method: "POST", token });
+    window.location.replace("/");
+  }
+
   async function burn() {
     await api("/v1/burn", { method: "POST", token: getToken() });
-    await forgetDevice();
-    setToken(null);
-    try {
-      localStorage.clear();
-      sessionStorage.clear();
-    } catch {
-      /* ignore */
-    }
+    await wipeDevice();
     window.location.replace("/");
   }
 
@@ -94,6 +95,8 @@ export default function Account() {
       <a className="button ghost" href="/profile" style={{ marginBottom: "0.8rem" }}>Your profile and photos</a>
       <a className="button ghost" href="/billing" style={{ marginBottom: "0.8rem" }}>Plans and Keys</a>
       <button type="button" className="button ghost" onClick={signOut}>Sign out</button>
+      <button type="button" className="button ghost" onClick={signOutAndForget}>Sign out and forget this device</button>
+      <p className="note">Forgetting this device removes its message keys and notifications. Messages already sent can&rsquo;t be read here again.</p>
       <p />
       <button type="button" className="button ghost" onClick={burn}>Burn: sign out everywhere and wipe this device</button>
       <Discretion />

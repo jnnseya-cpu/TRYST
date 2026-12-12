@@ -92,7 +92,7 @@ export function Discretion() {
       )}
 
       <h3>Partner shield</h3>
-      <p className="note">Add a partner&rsquo;s email or phone number. It&rsquo;s scrambled on this device before it&rsquo;s sent, and we can&rsquo;t turn it back. If they ever join, neither of you will see the other. Nobody is told. Shielded contacts: {d.shield}.</p>
+      <p className="note">Add a partner&rsquo;s email or phone number. It&rsquo;s scrambled into a code on this device before it&rsquo;s sent. We store only that code, keyed with a secret, never the contact itself, and never log it. A contact can be guessed by trying likely ones, so we can&rsquo;t promise the code is impossible for us to reverse. If they ever join, neither of you will see the other. Nobody is told. Shielded contacts: {d.shield}.</p>
       <label htmlFor="partner">Partner&rsquo;s email or phone</label>
       <input id="partner" className="input" autoComplete="off" value={partner} onChange={(e) => setPartner(e.target.value)} />
       <button type="button" className="button ghost" disabled={!partner.trim()} onClick={() => apply(() => addShield(partner), "Added to your shield.").then(() => setPartner(""))}>Add to shield</button>

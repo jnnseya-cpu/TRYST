@@ -14,6 +14,20 @@ import "./meet.css";
 
 type Meet = { id: string; state: "proposed" | "confirmed" | "cancelled" | "done"; mine: boolean; start: string; end: string; safety_active?: boolean; safety_line?: boolean; safety_line_available?: boolean };
 
+// A meet plan arrives from the other member's device, so it is checked before use: the meet
+// id goes into an API path and the door secret into the door-word derivation.
+const MEET_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DOOR = /^[A-Za-z0-9+/]{22}==$/; // base64 of exactly 16 bytes
+
+function validPlan(p: MeetPayload): boolean {
+  if (typeof p.meet_id !== "string" || !MEET_ID.test(p.meet_id) || typeof p.door !== "string" || !DOOR.test(p.door)) return false;
+  try {
+    return unb64(p.door).length === 16;
+  } catch {
+    return false;
+  }
+}
+
 const when = (iso: string) => new Date(iso).toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" });
 
 export default function MeetPage() {
@@ -46,10 +60,10 @@ export default function MeetPage() {
     if (d.status !== 200) return setErr("This conversation isn't available.");
     setThread(d.data.thread);
     const all = await readSince(id, 0);
-    const latest = [...all].reverse().find((m) => m.payload?.type === "meet")?.payload as MeetPayload | undefined;
+    const latest = [...all].reverse().find((m) => m.payload?.type === "meet" && validPlan(m.payload as MeetPayload))?.payload as MeetPayload | undefined;
     setPlan(latest ?? null);
     if (latest) {
-      const r = await api<Meet>(`/v1/meets/${latest.meet_id}`, { token: getToken() });
+      const r = await api<Meet>(`/v1/meets/${encodeURIComponent(latest.meet_id)}`, { token: getToken() });
       if (r.status === 200) setMeet(r.data);
     }
   }, [id]);
@@ -81,7 +95,7 @@ export default function MeetPage() {
   }
 
   async function showDoor() {
-    if (!plan) return;
+    if (!plan || !validPlan(plan)) return;
     setWords(await doorWords(unb64(plan.door), plan.meet_id));
   }
 

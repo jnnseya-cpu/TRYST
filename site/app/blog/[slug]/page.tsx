@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { allPosts, getPost, minutes, related, TOPICS } from "@/lib/posts";
+import { allPosts, getPost, jsonLd, minutes, related, TOPICS } from "@/lib/posts";
 import { SITE_NAME, SITE_URL } from "@/lib/site";
 import { PostCard } from "@/components/PostCard";
 import { JoinButton } from "@/components/JoinButton";
@@ -38,7 +38,7 @@ export default async function PostPage({ params }: Props) {
   };
   return (
     <article className="post">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(ld) }} />
       <p className="eyebrow">
         <a href={`/topics/${p.topic}/`}>{TOPICS[p.topic].name}</a> · {minutes(p)} min read
         {p.status === "coming" && <span className="badge">Coming later</span>}

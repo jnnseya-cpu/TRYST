@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -84,6 +85,10 @@ type Config struct {
 	// OnLock runs after an emergency lock (true) or the recovery that lifts it (false):
 	// the profile service hides or restores the profile. May be nil.
 	OnLock func(account string, locked bool)
+	// OnSessionsRevoked runs (outside the identity lock) whenever every session of an
+	// account has been ended: Burn, emergency lock, a completed recovery, refusal and
+	// erasure. The profile service clears the account's message device keys. May be nil.
+	OnSessionsRevoked func(account string)
 }
 
 // Server is the identity HTTP service.
@@ -95,6 +100,14 @@ type Server struct {
 	rl    map[string][]time.Time
 	as    *assuranceState
 	rec   *recoveryState
+
+	// persistMu makes this process a single writer: each flush takes its snapshot and
+	// writes it while holding persistMu, so writes land in the order the state changed
+	// and an older snapshot can never overwrite a newer one or undo a deletion.
+	persistMu sync.Mutex
+	lastSweep time.Time      // guarded by store.mu
+	drops     []rowRef       // stored rows to delete at the next flush; guarded by store.mu
+	bg        sync.WaitGroup // background saves and notices (tests wait on it)
 }
 
 // New validates configuration. It refuses dev-only shortcuts outside the dev environment.
@@ -161,13 +174,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mux.ServeHTTP(w, r)
 	s.flush(r.Context())
+	s.fireRevoked()
+	s.maybeSweep(r.Context())
 }
 
 // flush writes identities and sessions changed by the request (D-50).
 func (s *Server) flush(ctx context.Context) {
 	if s.cfg.Persist == nil {
+		s.store.mu.Lock()
+		s.store.dirty, s.store.sessDirty, s.drops = map[string]bool{}, map[string]*Session{}, nil
+		s.store.mu.Unlock()
 		return
 	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	s.store.mu.Lock()
 	dirty, sess := s.store.dirty, s.store.sessDirty
 	s.store.dirty, s.store.sessDirty = map[string]bool{}, map[string]*Session{}
@@ -191,7 +211,14 @@ func (s *Server) flush(ctx context.Context) {
 		b, _ := json.Marshal(se)
 		sdocs[th] = b
 	}
+	drops := s.drops
+	s.drops = nil
 	s.store.mu.Unlock()
+	for _, d := range drops {
+		if err := s.cfg.Persist.Delete(ctx, d.kind, d.key); err != nil {
+			log.Printf("persist %s delete failed: %v", d.kind, err)
+		}
+	}
 	for id, b := range docs {
 		var err error
 		if b == nil {
@@ -216,7 +243,8 @@ func (s *Server) flush(ctx context.Context) {
 	}
 }
 
-// load restores identities and sessions at start-up.
+// load restores identities and sessions at start-up. Sessions that expired, or sat idle
+// longer than their idle limit since they were last used, are dropped.
 func (s *Server) load(ctx context.Context) error {
 	if s.cfg.Persist == nil {
 		return nil
@@ -240,11 +268,11 @@ func (s *Server) load(ctx context.Context) error {
 	now := s.cfg.Now()
 	for th, b := range sess {
 		var se Session
-		if json.Unmarshal(b, &se) != nil || now.After(se.ExpiresAt) {
+		if json.Unmarshal(b, &se) != nil || now.After(se.ExpiresAt) || (se.IdleFor > 0 && now.Sub(se.LastSeen) > se.IdleFor) {
 			_ = s.cfg.Persist.Delete(ctx, "session", th)
 			continue
 		}
-		se.LastSeen = now
+		se.seenSaved = se.LastSeen
 		s.store.sessions[th] = &se
 	}
 	return nil
@@ -371,6 +399,12 @@ func (s *Server) allow(r *http.Request) bool {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	cut := now.Add(-time.Minute)
+	if _, known := s.rl[ip]; !known && len(s.rl) >= maxRateKeys {
+		s.sweepLocked(now)
+		if len(s.rl) >= maxRateKeys {
+			return true // too many addresses to track: other limits still apply
+		}
+	}
 	kept := s.rl[ip][:0]
 	for _, t := range s.rl[ip] {
 		if t.After(cut) {
@@ -425,6 +459,12 @@ func (s *Server) sessionFrom(r *http.Request) (*Session, string, bool) {
 		return nil, "", false
 	}
 	sess.LastSeen = now
+	if sess.IdleFor > 0 && now.Sub(sess.seenSaved) >= seenSaveEvery {
+		// Save when the session was last used (at most once a minute), so a restart can't
+		// revive a session that went idle.
+		sess.seenSaved = now
+		s.store.sessDirty[th] = sess
+	}
 	return sess, th, true
 }
 
@@ -453,10 +493,15 @@ func (s *Server) Authenticate(r *http.Request) (Account, bool) {
 	return Account{ID: id.ID(), Tier: id.Tier, BirthYM: id.BirthYM, StepUp: s.stepUpOK(sess)}, true
 }
 
-func (s *Server) issueSession(id *Identity, kind SessionKind, surface auth.Surface) map[string]any {
+func (s *Server) issueSession(id *Identity, kind SessionKind, surface auth.Surface, creds ...[]byte) map[string]any {
 	now := s.cfg.Now()
 	tok := randomToken(32)
-	sess := &Session{IdentityID: id.ID(), Kind: kind, Surface: surface, LastSeen: now}
+	sess := &Session{IdentityID: id.ID(), Kind: kind, Surface: surface, LastSeen: now, seenSaved: now}
+	for _, c := range creds {
+		if len(c) > 0 {
+			sess.Creds = append(sess.Creds, hex.EncodeToString(c))
+		}
+	}
 	if kind == Onboarding {
 		sess.ExpiresAt = now.Add(onboardingTTL)
 	} else {
@@ -469,6 +514,7 @@ func (s *Server) issueSession(id *Identity, kind SessionKind, surface auth.Surfa
 }
 
 func (s *Server) recordFailure(id *Identity) {
+	s.store.dirty[id.ID()] = true
 	id.record(s.cfg.Now(), "login_failed", "")
 	id.Failures++
 	if id.Failures >= lockoutThreshold {
@@ -493,9 +539,24 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "email_only", "Sign up with your email address. Codes by text message aren't available yet.")
 		return
 	}
+	if c := NormaliseContact(req.Contact); !strings.Contains(c, "@") && !UKOrIrishPhone(c) {
+		// TRYST is for the UK and Ireland; refusing other numbers also stops text messages
+		// being sent to premium-rate numbers abroad at our cost.
+		fail(w, 422, "phone_not_supported", "Use a UK (+44) or Irish (+353) mobile number, or your email address.")
+		return
+	}
 	ch := contactHash(s.cfg.ContactPepper, req.Contact)
 	now := s.cfg.Now()
 	s.store.mu.Lock()
+	if _, known := s.store.startCounts[ch]; !known && (len(s.store.startCounts) >= maxPending || len(s.store.otps) >= maxPending) {
+		s.sweepLocked(now)
+		if len(s.store.startCounts) >= maxPending || len(s.store.otps) >= maxPending {
+			s.store.mu.Unlock()
+			w.Header().Set("Retry-After", "60")
+			fail(w, 503, "busy", "We can't send codes right now. Please try again in a minute.")
+			return
+		}
+	}
 	sends := s.store.startCounts[ch][:0]
 	for _, t := range s.store.startCounts[ch] {
 		if now.Sub(t) < time.Hour {
@@ -549,6 +610,9 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	defer s.store.mu.Unlock()
 	e, ok := s.store.otps[ch]
 	if !ok || now.After(e.ExpiresAt) || e.Attempts >= otpMaxAttempts {
+		if ok && now.After(e.ExpiresAt) {
+			delete(s.store.otps, ch)
+		}
 		fail(w, 422, "validation_failed", "That code is invalid or has expired")
 		return
 	}
@@ -740,6 +804,12 @@ func (s *Server) handleLoginBegin(w http.ResponseWriter, _ *http.Request) {
 	}
 	loginID := randomToken(24)
 	s.store.mu.Lock()
+	if !s.roomForLogin() {
+		s.store.mu.Unlock()
+		w.Header().Set("Retry-After", "60")
+		fail(w, 503, "busy", "Sign-in is busy. Please try again in a minute.")
+		return
+	}
 	s.store.logins[tokenHash(loginID)] = &LoginAttempt{Assertion: data, ExpiresAt: s.cfg.Now().Add(loginTTL)}
 	s.store.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"login_id": loginID, "options": assertion})
@@ -754,6 +824,9 @@ type credentialEnvelope struct {
 func (s *Server) loginFrom(loginID string) (*LoginAttempt, bool) {
 	la, ok := s.store.logins[tokenHash(loginID)]
 	if !ok || s.cfg.Now().After(la.ExpiresAt) {
+		if ok {
+			delete(s.store.logins, tokenHash(loginID))
+		}
 		return nil, false
 	}
 	return la, true
@@ -788,9 +861,8 @@ func (s *Server) handleLoginPasskey(w http.ResponseWriter, r *http.Request) {
 	}
 	var owner *Identity
 	handler := func(_, userHandle []byte) (webauthn.User, error) {
-		id := s.store.get(hex.EncodeToString(userHandle))
-		ok := id != nil
-		if !ok {
+		id := s.store.identities[hex.EncodeToString(userHandle)] // marked for saving only if changed
+		if id == nil {
 			return nil, errors.New("unknown user")
 		}
 		owner = id
@@ -803,7 +875,10 @@ func (s *Server) handleLoginPasskey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || owner == nil || !cred.Flags.UserVerified || cred.Authenticator.CloneWarning {
-		if owner != nil {
+		// Count a failure against the account only when the assertion names one of its
+		// registered passkeys. A user handle alone (anyone who learns an account ID can put
+		// it in a forged assertion) must not be able to lock the member out.
+		if owner != nil && findCred(owner, parsed.RawID) != nil {
 			s.recordFailure(owner)
 		}
 		genericLoginFailure(w)
@@ -815,6 +890,7 @@ func (s *Server) handleLoginPasskey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc.Cred.Authenticator, sc.Cred.Flags = cred.Authenticator, cred.Flags
+	s.store.dirty[owner.ID()] = true
 
 	first := auth.F1
 	if sc.Surface != auth.Desktop {
@@ -852,7 +928,7 @@ func (s *Server) finish(w http.ResponseWriter, la *LoginAttempt) {
 	// from the assurance service (02 §3.2).
 	id.Sealed, id.Failures = true, 0
 	id.record(s.cfg.Now(), "login_ok", string(la.Attempt.Surface))
-	writeJSON(w, 200, s.issueSession(id, Full, la.Attempt.Surface))
+	writeJSON(w, 200, s.issueSession(id, Full, la.Attempt.Surface, la.FirstCredID, la.SecondCredID))
 }
 
 // ---------------------------------------------------------------- mobile second factor: B2 liveness
@@ -878,7 +954,12 @@ func (s *Server) handleLoginLivenessBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 	identityID := la.IdentityID
+	verified := s.faceVerified(identityID)
 	s.store.mu.Unlock()
+	if verified && !s.biometricConsent(identityID) {
+		faceConsentWithdrawn(w)
+		return
+	}
 	starter, ok := s.cfg.Liveness.(LivenessStarter)
 	if !ok {
 		fail(w, 503, "liveness_unavailable", "Live face check is unavailable. Please try again later.")
@@ -893,8 +974,12 @@ func (s *Server) handleLoginLivenessBegin(w http.ResponseWriter, r *http.Request
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	la.LivenessRef = ref
-	if until := s.cfg.Now().Add(livenessHosted); la.ExpiresAt.Before(until) {
+	until := s.cfg.Now().Add(livenessHosted)
+	if la.ExpiresAt.Before(until) {
 		la.ExpiresAt = until
+	}
+	if la.Attempt != nil {
+		la.Attempt.ExtendTo(until) // the factor deadline matches the sign-in's
 	}
 	writeJSON(w, 200, map[string]any{"url": url})
 }
@@ -915,9 +1000,14 @@ func (s *Server) handleLoginLiveness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identityID, ref := la.IdentityID, la.LivenessRef
+	verified := s.faceVerified(identityID)
 	s.store.mu.Unlock()
 	if ref == "" {
 		fail(w, 409, "liveness_not_started", "Start the live check first.")
+		return
+	}
+	if verified && !s.biometricConsent(identityID) {
+		faceConsentWithdrawn(w)
 		return
 	}
 
@@ -925,13 +1015,18 @@ func (s *Server) handleLoginLiveness(w http.ResponseWriter, r *http.Request) {
 
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	if errors.Is(err, ErrLivenessUnavailable) {
+	if err != nil {
+		// The provider couldn't answer (down, timed out). That says nothing about the
+		// member, so it isn't a failed sign-in; the same capture can be checked again.
+		if !errors.Is(err, ErrLivenessUnavailable) {
+			log.Printf("liveness verify: %v", err)
+		}
 		fail(w, 503, "liveness_unavailable", "Live face check is unavailable. Please try again later.")
 		return
 	}
 	id := s.store.get(identityID)
 	la.LivenessRef = "" // each provider session is checked once
-	if err != nil || !match {
+	if !match {
 		s.recordFailure(id)
 		genericLoginFailure(w)
 		return
@@ -1072,6 +1167,7 @@ func (s *Server) handleApprovalFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc.Cred.Authenticator, sc.Cred.Flags = cred.Authenticator, cred.Flags
+	s.store.dirty[id.ID()] = true
 	if req.Decision == "deny" {
 		la.Denied = true
 		writeJSON(w, 200, map[string]string{"state": "denied"})
@@ -1081,7 +1177,7 @@ func (s *Server) handleApprovalFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "auth_required", "This sign-in has expired")
 		return
 	}
-	la.Approved = true
+	la.Approved, la.SecondCredID = true, sc.Cred.ID
 	writeJSON(w, 200, map[string]string{"state": "approved"})
 }
 
@@ -1157,6 +1253,7 @@ func (s *Server) handleSecondKeyFinish(w http.ResponseWriter, r *http.Request) {
 		genericLoginFailure(w)
 		return
 	}
+	la.SecondCredID = sc.Cred.ID
 	s.finish(w, la)
 }
 
@@ -1204,12 +1301,7 @@ func (s *Server) handleBurn(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent) // uniform: nothing to reveal
 		return
 	}
-	for th, other := range s.store.sessions {
-		if other.IdentityID == sess.IdentityID {
-			delete(s.store.sessions, th)
-			s.store.sessDirty[th] = nil
-		}
-	}
+	s.revokeAll(sess.IdentityID)
 	s.store.get(sess.IdentityID).record(s.cfg.Now(), "burn", "")
 	w.WriteHeader(http.StatusNoContent)
 }

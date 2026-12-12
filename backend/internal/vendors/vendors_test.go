@@ -143,6 +143,10 @@ func TestPhotoModerator(t *testing.T) {
 	if d := profile.Moderate(c, 1, true); d.Outcome != profile.Approve {
 		t.Fatalf("clean photo outcome: %+v", d)
 	}
+	// The face-match provider gets the reference it was given and the image, nothing more.
+	if b := v.bodies["/photos/analyse"]; b["reference"] != "acc-1" || len(b) != 2 {
+		t.Fatalf("face-match body: %v", b)
+	}
 	c, _ = mod(fakeSightengine(t, 0.99, 0.9, 0), fakePhotoDNA(t, false)).Check(context.Background(), "acc-1", img)
 	if !c.Explicit || c.SyntheticScore != 0.99 {
 		t.Fatalf("synthetic explicit: %+v", c)

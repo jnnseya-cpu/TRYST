@@ -79,11 +79,17 @@ say "Database users"
 dsn_secret() { # secret, instance key, database, user
   has "$1" && return
   local pass inst="${sql_name[$2]}"; pass="$(openssl rand -hex 24)"
+  # Through the Cloud SQL API with the password in a request body file, never on a command
+  # line (ps, gcloud's own logs; D-76).
+  printf '{"name":"%s","password":"%s"}' "$4" "$pass" >"$tmp/user.json"
+  printf 'Authorization: Bearer %s' "$(gcloud auth print-access-token)" >"$tmp/auth"
+  api="https://sqladmin.googleapis.com/v1/projects/$PROJECT_ID/instances/$inst/users"
   if g sql users describe "$4" --instance="$inst" >/dev/null 2>&1; then
-    g sql users set-password "$4" --instance="$inst" --password="$pass" >/dev/null
+    curl -sSf -X PUT -H @"$tmp/auth" -H 'Content-Type: application/json' --data @"$tmp/user.json" "$api?name=$4" >/dev/null
   else
-    g sql users create "$4" --instance="$inst" --password="$pass" >/dev/null
+    curl -sSf -X POST -H @"$tmp/auth" -H 'Content-Type: application/json' --data @"$tmp/user.json" "$api" >/dev/null
   fi
+  rm -f "$tmp/user.json" "$tmp/auth"
   printf 'postgres://%s:%s@%s:5432/%s?sslmode=require' "$4" "$pass" "${sql_ip[$2]}" "$3" >"$tmp/v"
   put "$1" "$tmp/v"
 }

@@ -18,7 +18,12 @@ export function normaliseContact(c: string): string {
   return c.includes("@") ? c.toLowerCase() : c.replace(/[\s\-()]/g, "");
 }
 
-/** The contact never leaves the device: only its SHA-256 is sent, and the server keys it. */
+/**
+ * Only the SHA-256 of the normalised contact is sent; the server keys it (HMAC) and stores
+ * that. This is NOT a secrecy guarantee: contacts are low-entropy, so the server could
+ * brute-force an unsalted hash. Hiding it properly needs an OPRF (not built). Copy must not
+ * claim the contact can't be recovered.
+ */
 export async function shieldDigest(contact: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normaliseContact(contact)));
   return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");

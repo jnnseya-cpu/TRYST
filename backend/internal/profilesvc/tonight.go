@@ -86,6 +86,14 @@ func (s *Service) eligible(viewer, member string) bool {
 		!s.discreet(viewer, member) || !s.incognitoOK(viewer, member) {
 		return false
 	}
+	// A couple meets as two people: every pair across the two sides must pass too.
+	for _, a := range s.sideOf(viewer) {
+		for _, b := range s.sideOf(member) {
+			if (a != viewer || b != member) && !s.crossOK(a, b) {
+				return false
+			}
+		}
+	}
 	if s.Eligible != nil {
 		return s.Eligible(viewer, member)
 	}
@@ -162,7 +170,7 @@ func (s *Service) tonightView(me string, p *memberProfile) map[string]any {
 		if err != nil || km > float64(e.radiusKm) || km > float64(oe.radiusKm) {
 			continue
 		}
-		label, _ := profile.DistanceBand(myArea.Cell, oa.Cell)
+		label := distanceLabel(myArea, oa, other.CityOnly)
 		shown, blurred := s.visiblePhotos(other)
 		tp := tonightPerson{Handle: s.tn.handle(me, id), DisplayName: other.DisplayName, Age: s.ageOf(other),
 			Area: oa.Label(other.CityOnly), Distance: label, Photos: len(shown), Blurred: blurred,
@@ -270,8 +278,20 @@ func (s *Service) resolve(viewer, handle string) (string, *memberProfile, bool) 
 		return "", nil, false
 	}
 	now := s.now()
-	other := s.data[id]
-	if other == nil || s.tn.active(viewer, now) == nil || s.tn.active(id, now) == nil || !s.ready(other) || !s.eligible(viewer, id) {
+	other, me := s.data[id], s.data[viewer]
+	ve, oe := s.tn.active(viewer, now), s.tn.active(id, now)
+	if other == nil || me == nil || ve == nil || oe == nil || !s.ready(other) || other.Tier < s.MinDiscoveryTier ||
+		!s.art9(id) || !s.art9(viewer) || !s.eligible(viewer, id) {
+		return "", nil, false
+	}
+	// The same radius test as the list: a handle never shows more than the list would.
+	ma, ok1 := areaByID(me.AreaID)
+	oa, ok2 := areaByID(other.AreaID)
+	if !ok1 || !ok2 {
+		return "", nil, false
+	}
+	km, err := profile.CellDistanceKm(ma.Cell, oa.Cell)
+	if err != nil || km > float64(ve.radiusKm) || km > float64(oe.radiusKm) {
 		return "", nil, false
 	}
 	return id, other, true

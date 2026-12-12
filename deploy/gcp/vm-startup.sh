@@ -46,6 +46,24 @@ CONF
 systemctl restart docker
 gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet >/dev/null 2>&1 || true
 
+# Containers can't reach the metadata server (D-76): a token from it reads every secret, so
+# a bug in any container would otherwise be a key to everything. Only the safety service
+# (fixed address in compose.yml) may use it, for the console's Vendor keys page. Re-applied
+# on every boot and every Docker restart (the rule lives in Docker's own DOCKER-USER chain).
+cat >/usr/local/sbin/tryst-metadata-guard <<'GUARD'
+#!/bin/sh
+iptables -N DOCKER-USER 2>/dev/null || true
+while iptables -D DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null; do :; done
+while iptables -D DOCKER-USER -s 172.30.2.10 -d 169.254.169.254 -j RETURN 2>/dev/null; do :; done
+iptables -I DOCKER-USER 1 -d 169.254.169.254 -j DROP
+iptables -I DOCKER-USER 1 -s 172.30.2.10 -d 169.254.169.254 -j RETURN
+GUARD
+chmod 0755 /usr/local/sbin/tryst-metadata-guard
+mkdir -p /etc/systemd/system/docker.service.d
+printf '[Service]\nExecStartPost=/usr/local/sbin/tryst-metadata-guard\n' >/etc/systemd/system/docker.service.d/tryst-metadata-guard.conf
+systemctl daemon-reload
+/usr/local/sbin/tryst-metadata-guard
+
 install -d -m 0755 /opt/tryst /etc/tryst /var/backups/tryst /var/backups/tryst-keys
 echo "ENV=$ENV_NAME" >/etc/tryst/env
 touch /etc/tryst/images.env

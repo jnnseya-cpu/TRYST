@@ -81,13 +81,51 @@ export async function open(threadId: string, clientId: string, env: Envelope, my
 
 const DB = "tryst-device";
 const STORE = "keys";
+/** Device keys this browser has accepted for each thread (trust on first use). */
+export const PINS = "pins";
+
+let handle: Promise<IDBDatabase> | null = null;
 
 function idb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+  if (handle) return handle;
+  handle = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB, 2);
+    req.onupgradeneeded = () => {
+      for (const s of [STORE, PINS]) if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s);
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      // Another tab is deleting or upgrading the database: let it, and reopen next time.
+      db.onversionchange = () => {
+        db.close();
+        handle = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      handle = null;
+      reject(req.error);
+    };
+  });
+  return handle;
+}
+
+export async function idbGet<T>(store: string, key: string): Promise<T | undefined> {
+  const db = await idb();
+  return new Promise<T | undefined>((resolve) => {
+    const r = db.transaction(store).objectStore(store).get(key);
+    r.onsuccess = () => resolve(r.result as T | undefined);
+    r.onerror = () => resolve(undefined);
+  });
+}
+
+export async function idbPut(store: string, key: string, value: unknown): Promise<void> {
+  const db = await idb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
@@ -95,28 +133,33 @@ export type DeviceIdentity = { id: string; keys: CryptoKeyPair };
 
 /** Returns this device's keys, creating them on first use. */
 export async function deviceIdentity(): Promise<DeviceIdentity> {
-  const db = await idb();
-  const existing = await new Promise<DeviceIdentity | undefined>((resolve) => {
-    const r = db.transaction(STORE).objectStore(STORE).get("device");
-    r.onsuccess = () => resolve(r.result as DeviceIdentity | undefined);
-    r.onerror = () => resolve(undefined);
-  });
+  const existing = await idbGet<DeviceIdentity>(STORE, "device");
   if (existing) return existing;
   const id = "dev_" + b64(crypto.getRandomValues(new Uint8Array(12))).replace(/[^a-zA-Z0-9]/g, "");
   const created: DeviceIdentity = { id, keys: await generateDeviceKeys() };
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put(created, "device");
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  await idbPut(STORE, "device", created);
   return created;
 }
 
-/** Burn and sign-out: forget this device's keys (old messages become unreadable here). */
+/**
+ * Burn, delete and "forget this device": removes this device's keys and pinned keys (old
+ * messages become unreadable here). Closes our own connection first so the delete isn't
+ * blocked, and waits for it to finish (or to be reported blocked by another open tab).
+ */
 export async function forgetDevice(): Promise<void> {
   try {
-    indexedDB.deleteDatabase(DB);
+    if (handle) (await handle.catch(() => null))?.close();
+  } catch {
+    /* ignore */
+  }
+  handle = null;
+  try {
+    await new Promise<void>((resolve) => {
+      const req = indexedDB.deleteDatabase(DB);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve(); // completes once the other tab closes its connection
+    });
   } catch {
     /* ignore */
   }

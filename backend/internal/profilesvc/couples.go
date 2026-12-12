@@ -172,6 +172,10 @@ func (s *Service) handleCosign(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "not_found", "This invitation has expired.")
 		return
 	}
+	if !acc.StepUp {
+		stepUpRequired(w, "link with your partner")
+		return
+	}
 	if s.coupleOf(acc.ID) != nil || s.coupleOf(inv.Inviter) != nil {
 		fail(w, 409, "already_linked", "One of you is already linked.")
 		return
@@ -227,6 +231,10 @@ func (s *Service) handleVetoMode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "validation_failed", "Choose either or both.")
 		return
 	}
+	if !acc.StepUp {
+		stepUpRequired(w, "change how you decide together")
+		return
+	}
 	if c.PendingVeto == nil {
 		c.PendingVeto = map[string]string{}
 	}
@@ -268,6 +276,7 @@ func (s *Service) handleDissolve(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Dissolved = true
 	s.put(r.Context(), "couple", c.ID, c)
+	s.detachCouple(r.Context(), c) // the ex-partner has no part in introductions still open
 	s.notify(c.partner(acc.ID), "couple", "/couple")
 	writeJSON(w, 200, s.coupleView(acc.ID))
 }

@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { Shell } from "@/components/Shell";
+import { useGuarded } from "@/components/StepUp";
 import { api, getToken, problemTitle } from "@/lib/api";
 import { check, MODEL } from "@/lib/guardian";
 import { imageURL } from "@/lib/profile";
-import { readSince, registerDevice, sendPayload, threadDetail, type Shown, type ThreadView } from "@/lib/threads";
+import { payloadStrings } from "@/lib/payload";
+import { acknowledgeDevices, readSince, registerDeviceRequest, sendPayload, threadDetail, unacknowledgedDevices, type DeviceKey, type ThreadDetail, type Shown, type ThreadView } from "@/lib/threads";
 import { Report } from "./Report";
 import "../../profile/profile.css";
 import "../messages.css";
@@ -29,35 +31,69 @@ export default function Conversation() {
   const [missing, setMissing] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [suspended, setSuspended] = useState(false);
+  const [newDevices, setNewDevices] = useState<DeviceKey[]>([]);
+  // A second device needs the member to confirm it's them before it can read messages.
+  const { guarded, prompt: deviceStepUp } = useGuarded("Letting this device read your messages is protected.", setError);
+  const detail = useRef<ThreadDetail | null>(null);
   const last = useRef(0);
   const flagged = useRef(new Set<number>());
+  const stopped = useRef(false);
+  const busy = useRef(false);
 
   const refresh = useCallback(async () => {
-    const d = await threadDetail(id);
-    if (d.status === 403) return setSuspended(true);
-    if (d.status !== 200) return setMissing(true);
-    setThread(d.data.thread);
-    const fresh = await readSince(id, last.current);
-    if (fresh.length) {
-      last.current = fresh[fresh.length - 1].seq;
-      setItems((prev) => [...prev, ...fresh]);
-      for (const m of fresh) {
-        if (m.mine || !m.payload || m.payload.type !== "text" || flagged.current.has(m.seq)) continue;
-        for (const s of check(m.payload.text)) {
-          flagged.current.add(m.seq);
-          setBanners((b) => (b.includes(bannerFor(s.kind)) ? b : [...b, bannerFor(s.kind)]));
-          await api(`/v1/threads/${id}/signal`, { method: "POST", token: getToken(), body: { kind: s.kind, model: MODEL, about: "received" } });
+    if (stopped.current || busy.current) return;
+    busy.current = true;
+    try {
+      const d = await threadDetail(id);
+      if (d.status === 401) {
+        stopped.current = true; // signed out: stop asking
+        return;
+      }
+      if (d.status === 403) return setSuspended(true);
+      if (d.status !== 200) return setMissing(true);
+      setThread(d.data.thread);
+      detail.current = d.data;
+      setNewDevices(await unacknowledgedDevices(id, d.data));
+      const fresh = await readSince(id, last.current);
+      if (fresh.length) {
+        last.current = fresh[fresh.length - 1].seq;
+        setItems((prev) => [...prev, ...fresh]);
+        for (const m of fresh) {
+          if (m.mine || !m.payload || flagged.current.has(m.seq)) continue;
+          // Every piece of text the member will read, not only plain messages.
+          const kinds = new Set(payloadStrings(m.payload).flatMap((t) => check(t).map((x) => x.kind)));
+          for (const kind of kinds) {
+            flagged.current.add(m.seq);
+            setBanners((b) => (b.includes(bannerFor(kind)) ? b : [...b, bannerFor(kind)]));
+            await api(`/v1/threads/${id}/signal`, { method: "POST", token: getToken(), body: { kind, model: MODEL, about: "received" } });
+          }
         }
       }
+    } finally {
+      busy.current = false;
     }
   }, [id]);
 
   useEffect(() => {
-    registerDevice().then(refresh);
+    stopped.current = false;
+    guarded(registerDeviceRequest, () => refresh()).finally(refresh);
     imageURL(`/v1/threads/${id}/photo`).then(setPhoto);
-    const t = setInterval(refresh, 3000);
-    return () => clearInterval(t);
+    // Poll only while the page is on screen; catch up as soon as it is shown again.
+    const t = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+    const onShow = () => { if (!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onShow);
+    };
   }, [id, refresh]);
+
+  async function acceptNewDevices() {
+    if (!detail.current) return;
+    await acknowledgeDevices(id, detail.current, newDevices);
+    setNewDevices([]);
+    setError("");
+  }
 
   async function send() {
     const body = text.trim();
@@ -75,6 +111,7 @@ export default function Conversation() {
     sending.current = false;
     if (!r.ok) {
       setText((now) => now || body); // give the unsent text back
+      if (r.newDevice) refresh();
       return setError(r.error ?? "Not sent.");
     }
     setError("");
@@ -113,7 +150,15 @@ export default function Conversation() {
         </div>
       </header>
 
+      {deviceStepUp}
       {banners.map((b) => <p key={b} role="alert" className="ms-banner">{b}</p>)}
+      {newDevices.length > 0 && (
+        <section role="alert" className="ms-banner" data-testid="new-device">
+          <p><strong>A new device was added to this conversation.</strong> It may be a new phone or browser of theirs, or one of yours. If you didn&rsquo;t expect this, don&rsquo;t send anything personal until you&rsquo;ve checked with them another way, and report it if something seems wrong.</p>
+          <p>New messages won&rsquo;t be sent to this device until you confirm.</p>
+          <button type="button" className="button ghost inline" onClick={acceptNewDevices}>I understand, continue</button>
+        </section>
+      )}
       {thread.state === "frozen" && <p role="status" className="ms-banner">This conversation is paused while our safety team takes a look.</p>}
       {thread.state === "closed" && <p role="status" className="ms-banner">This conversation has ended.</p>}
 
@@ -121,7 +166,9 @@ export default function Conversation() {
         {items.length === 0 && <li className="ms-empty">You both said yes. Say hello, and agree somewhere public for a first meet.</li>}
         {items.map((m) => (
           <li key={m.seq} className={m.mine ? "is-mine" : ""} data-testid="message">
-            {m.payload === null ? (
+            {m.unreadable ? (
+              <span className="ms-locked">This message couldn&rsquo;t be shown.</span>
+            ) : m.payload === null ? (
               <span className="ms-locked">Sent before this device was linked.</span>
             ) : m.payload.type === "text" ? (
               <span>{m.payload.text}</span>

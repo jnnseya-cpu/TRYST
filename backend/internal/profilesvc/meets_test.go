@@ -109,17 +109,19 @@ func TestDuressLooksNormalAndCannotEndTheMeet(t *testing.T) {
 	if out["ended"] != true {
 		t.Fatal("duress end must look like a normal end")
 	}
-	if _, m := w.do("ana", "GET", "/v1/meets/"+id, ""); m["safety_active"] != true {
-		t.Fatal("duress PIN ended the check-ins")
-	}
-	// The real PIN ends it and drops the contact details.
-	w.do("ana", "POST", "/v1/meets/"+id+"/checkin", `{"pin":"2468","end":true}`)
+	// To whoever holds the phone it now looks stopped, but it isn't.
 	if _, m := w.do("ana", "GET", "/v1/meets/"+id, ""); m["safety_active"] == true {
-		t.Fatal("not ended")
+		t.Fatal("after a duress end the meet must look ended")
 	}
 	ss := w.s.mt.sessions[id+"|acc-ana"]
-	if ss.Trusted != "" {
-		t.Fatal("trusted contact kept after the meet")
+	if ss.Ended || ss.Trusted == "" {
+		t.Fatal("duress PIN ended the check-ins")
+	}
+	// The real PIN quietly ends it (same answer as anything else now) and drops the contact.
+	c1, o1 := w.do("ana", "POST", "/v1/meets/"+id+"/checkin", `{"pin":"9999","end":true}`)
+	c2, o2 := w.do("ana", "POST", "/v1/meets/"+id+"/checkin", `{"pin":"2468","end":true}`)
+	if c1 != c2 || fmt.Sprint(o1) != fmt.Sprint(o2) || !ss.Ended || ss.Trusted != "" {
+		t.Fatalf("real PIN after duress: %d %v / %d %v ended=%v", c1, o1, c2, o2, ss.Ended)
 	}
 }
 

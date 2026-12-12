@@ -9,6 +9,7 @@ package identity
 import (
 	"encoding/hex"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,12 @@ func (s *Server) handleStepUpBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	loginID := randomToken(24)
 	s.store.mu.Lock()
+	if !s.roomForLogin() {
+		s.store.mu.Unlock()
+		w.Header().Set("Retry-After", "60")
+		fail(w, 503, "busy", "Sign-in is busy. Please try again in a minute.")
+		return
+	}
 	s.store.logins[tokenHash(loginID)] = &LoginAttempt{Assertion: data, ExpiresAt: s.cfg.Now().Add(loginTTL), StepUpFor: th, ExpectID: id.ID()}
 	s.store.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"login_id": loginID, "options": assertion})
@@ -127,6 +134,15 @@ func (s *Server) handleDeviceRevoke(w http.ResponseWriter, r *http.Request) {
 	default:
 		target.Revoked = true
 		id.record(s.cfg.Now(), "passkey_revoked", string(target.Surface))
+		// Sessions that passkey signed in end with it: a lost or taken phone loses access.
+		gone := hex.EncodeToString(target.Cred.ID)
+		for th, se := range s.store.sessions {
+			if se.IdentityID == id.ID() && slices.Contains(se.Creds, gone) {
+				delete(s.store.sessions, th)
+				delete(s.store.regPending, th)
+				s.store.sessDirty[th] = nil
+			}
+		}
 		w.WriteHeader(204)
 	}
 }

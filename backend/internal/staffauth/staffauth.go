@@ -56,6 +56,11 @@ func (a Auth) Check() error {
 	if a.Env != "dev" && len(a.DevTokens) > 0 {
 		return ErrDevTokensInProd
 	}
+	if a.Env != "dev" && a.Access != nil && len(a.TrustedProxies) > 0 {
+		// A request without the signed token would fall through to the header path, so the
+		// weaker mode would decide (D-76). Pick one.
+		return errors.New("set STAFF_ACCESS_* or STAFF_TRUSTED_PROXIES outside dev, not both")
+	}
 	if a.Env != "dev" && (a.Access != nil || len(a.TrustedProxies) > 0) && len(a.Roster) == 0 {
 		return errors.New("staff sign-in needs a roster (STAFF_ROSTER) outside dev")
 	}

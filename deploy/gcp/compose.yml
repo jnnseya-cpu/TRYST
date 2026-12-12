@@ -22,15 +22,28 @@ services:
     restart: unless-stopped
     environment:
       TRYST_ENV: ${TRYST_ENV:-prod}            # "dev" shows the stand-in check and checkout pages
-    ports: ["3000:3000"]                     # load balancer only (firewall)
-    networks: [edge, app]
+    ports: ["${PUBLISH_ADDR:-127.0.0.1}:3000:3000"] # load balancer only (firewall); localhost unless deploy.sh opens it
+    networks:
+      edge: {}
+      app: { ipv4_address: 172.30.2.20 }     # the API believes X-Forwarded-For only from here and ops
+    read_only: true
+    tmpfs: ["/tmp", "/app/.next/cache"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on: { api: { condition: service_healthy } }
 
   ops:
     image: ${OPS_IMAGE:?set OPS_IMAGE}       # the same web code built with OPS_CONSOLE=1
     restart: unless-stopped
-    ports: ["3001:3000"]                     # load balancer only, behind IAP
-    networks: [edge, app]
+    ports: ["${PUBLISH_ADDR:-127.0.0.1}:3001:3000"] # load balancer only, behind IAP
+    networks:
+      edge: {}
+      app: { ipv4_address: 172.30.2.21 }
+      growth: {}                             # the only way to the growth service
+    read_only: true
+    tmpfs: ["/tmp", "/app/.next/cache"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on: { safety: { condition: service_healthy }, growth: { condition: service_healthy } }
 
   api:
@@ -42,14 +55,17 @@ services:
       INTERNAL_ADDR: ":8091"
       METRICS_ADDR: ":9090"
       SAFETY_INTERNAL_URL: http://safety:8092
-      # Who may set X-Forwarded-For: the web container, Google's load-balancer front ends
-      # and the load balancer's own address (the load balancer appends "<client>, <LB_IP>").
+      # Who may set X-Forwarded-For: the web and ops containers (fixed addresses, D-76), Google's
+      # load-balancer front ends and the load balancer's own address (the load balancer appends "<client>, <LB_IP>").
       # The API walks the chain from the right and rate-limits the first address that isn't one.
-      TRUSTED_PROXIES: "172.30.0.0/16,35.191.0.0/16,130.211.0.0/22,${LB_IP:?set LB_IP}"
+      TRUSTED_PROXIES: "172.30.2.20,172.30.2.21,35.191.0.0/16,130.211.0.0/22,${LB_IP:?set LB_IP}"
+      OPS_REFUSE_FROM: "172.30.3.10" # growth sees staff tokens; it may not replay them here
     stop_grace_period: 30s                   # in-flight safety alerts finish
     read_only: true
     healthcheck: { test: ["CMD", "/identity-svc", "healthcheck"], interval: 10s, retries: 30, start_period: 30s }
-    networks: [app]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [app, growth]
 
   safety:
     image: ${API_IMAGE:?set API_IMAGE}
@@ -66,7 +82,10 @@ services:
     stop_grace_period: 30s
     read_only: true
     healthcheck: { test: ["CMD", "/safety-svc", "healthcheck"], interval: 10s, retries: 30, start_period: 30s }
-    networks: [app]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      app: { ipv4_address: 172.30.2.10 }     # the only container allowed to the metadata server (vm-startup.sh)
 
   # Growth intelligence (D-73): staff API for the console on 8083 (private network only) and
   # guide pages on 8084, published as 3002 for the load balancer's guides host. Its own
@@ -81,11 +100,16 @@ services:
       PORT: "8083"
       PUBLIC_ADDR: ":8084"
       PLATFORM_INTERNAL_URL: http://api:8091
-    ports: ["3002:8084"]                     # load balancer only (firewall), guide pages only
+    ports: ["${PUBLISH_ADDR:-127.0.0.1}:3002:8084"] # load balancer only (firewall), guide pages only
     stop_grace_period: 20s
     read_only: true
     healthcheck: { test: ["CMD", "/growth-svc", "healthcheck"], interval: 10s, retries: 30, start_period: 30s }
-    networks: [edge, app]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Its own network (D-76): it reaches the API's internal port and the console reaches it,
+    # but it can't reach the safety service, so a staff sign-in it sees can't be replayed there.
+    networks:
+      growth: { ipv4_address: 172.30.3.10 } # fixed: the api refuses ops calls from it (D-76)
 
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -94,6 +118,8 @@ services:
       - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
     ports: ["127.0.0.1:9091:9090"]           # reach it over IAP/SSH tunnel only
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     networks: [app]
 
   # A development or demo copy on a VPS (profile "vps"): TLS by Caddy, local PostgreSQL,
@@ -122,6 +148,7 @@ services:
 networks:
   edge: { ipam: { config: [{ subnet: 172.30.1.0/24 }] } }
   app: { ipam: { config: [{ subnet: 172.30.2.0/24 }] } }
+  growth: { ipam: { config: [{ subnet: 172.30.3.0/24 }] } }
 
 volumes:
   caddy_data: {}

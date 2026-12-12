@@ -58,7 +58,9 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"log"
@@ -69,6 +71,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jnnseya-cpu/tryst/backend/internal/opsguard"
 
 	"github.com/jnnseya-cpu/tryst/backend/internal/assurance"
 	"github.com/jnnseya-cpu/tryst/backend/internal/commercesvc"
@@ -282,6 +286,13 @@ func build() *app {
 	cfg.ConsentGranted = func(account, kind string) bool { return consents.Granted(account, kind) }
 	var prof *profilesvc.Service
 	cfg.OnLock = func(account string, locked bool) { prof.Lock(account, locked) }
+	// When every session ends (burn, emergency lock, recovery, ban, erasure) the old devices'
+	// message keys go too, so a lost or seized phone stops receiving new messages (D-76).
+	cfg.OnSessionsRevoked = func(account string) {
+		if prof != nil {
+			prof.ClearDeviceKeys(account)
+		}
+	}
 	srv, err := identity.New(cfg, identity.NewStore())
 	if err != nil {
 		log.Fatal(err)
@@ -306,6 +317,11 @@ func build() *app {
 	}
 	prof.Notify = notifyFn
 	activity := growthsignals.New(ctx, profStore, nil) // weekly counts by city only (D-73)
+	if kek, err := hex.DecodeString(os.Getenv("DATA_KEK")); err == nil && len(kek) == 32 {
+		m := hmac.New(sha256.New, kek) // the weekly dedup key is derived, never stored (D-76)
+		m.Write([]byte("tryst-growth-counters/v1"))
+		activity.SetSecret(m.Sum(nil))
+	}
 	prof.Activity = activity
 	prof.Consent = consents.Granted
 	prof.EmailOnlyAlerts = mode != "dev" && !out.Phones()
@@ -418,6 +434,11 @@ func serve(a *app) {
 	go func() {
 		for range time.Tick(time.Minute) {
 			rights.Sweep(context.Background())
+		}
+	}()
+	go func() { // expired sign-in state, idle sessions (D-76)
+		for range time.Tick(identity.SweepEvery) {
+			a.srv.Sweep(context.Background())
 		}
 	}()
 	go func() {
@@ -587,7 +608,11 @@ func gateway(prefix string) *vendors.Gateway {
 // routes is the public HTTP surface. Every route here is covered by the route security
 // test (routes_test.go), driven from the OpenAPI contracts.
 func routes(a *app) *http.ServeMux {
-	srv, prof, commerce, notifier, rights, stores := a.srv, a.prof, a.commerce, a.notifier, a.rights, a.stores
+	srv, rights, stores := a.srv, a.rights, a.stores
+	// Identity's per-address limit covers only its own routes: profile, commerce and notices
+	// get a per-account limit of their own.
+	lim := profilesvc.NewAccountLimit(srv, 0)
+	prof, commerce, notifier := lim.Wrap(a.prof), lim.Wrap(a.commerce), lim.Wrap(a.notifier)
 	root := http.NewServeMux()
 	root.Handle("/v1/profile", prof)
 	root.Handle("/v1/profile/", prof)
@@ -600,7 +625,7 @@ func routes(a *app) *http.ServeMux {
 	root.Handle("/v1/safety/", prof)
 	// Reports, appeals, standing and the moderator console are served by the safety
 	// service (cmd/safety-svc); the web proxy routes them there.
-	root.Handle("/ops/v1/vouchers", commerce)
+	root.Handle("/ops/v1/vouchers", opsguard.RefuseFrom(os.Getenv("OPS_REFUSE_FROM"), opsguard.Wrap(commerce))) // D-76: no cross-site posts
 	root.Handle("/v1/consents", a.consents)
 	for _, p := range []string{"/v1/intake/", "/v1/slate", "/v1/slate/", "/v1/pass", "/v1/save", "/v1/intent", "/v1/intents",
 		"/v1/intents/", "/v1/handshake/", "/v1/envoy/", "/v1/couple", "/v1/couple/"} {

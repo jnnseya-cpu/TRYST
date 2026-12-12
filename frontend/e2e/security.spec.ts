@@ -16,6 +16,9 @@ test("security: page and API headers, no fingerprinting, no framing", async ({ r
     expect(h["x-content-type-options"], path).toBe("nosniff");
     expect(h["cache-control"], path).toContain("no-store");
     expect(h["x-powered-by"], path).toBeUndefined();
+    expect(h["strict-transport-security"], path).toBe("max-age=63072000; includeSubDomains; preload");
+    expect(h["cross-origin-opener-policy"], path).toBe("same-origin");
+    expect(h["cross-origin-resource-policy"], path).toBe("same-origin");
   }
   // API through the same origin: locked down, never cached.
   const api = await request.get("/v1/profile");

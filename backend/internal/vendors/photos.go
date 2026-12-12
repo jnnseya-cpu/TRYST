@@ -134,7 +134,9 @@ type PhotoModerator struct {
 	Faces *Gateway
 }
 
-func (m *PhotoModerator) Check(ctx context.Context, account string, img []byte) (profile.Checks, error) {
+// Check is given the re-encoded photo (no metadata) and the member's pseudonymous vendor
+// reference; nothing else about the member is sent to any vendor.
+func (m *PhotoModerator) Check(ctx context.Context, ref string, img []byte) (profile.Checks, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var (
@@ -156,7 +158,7 @@ func (m *PhotoModerator) Check(ctx context.Context, account string, img []byte) 
 			} `json:"faces"`
 			ReverseImageHit bool `json:"reverse_image_hit"`
 		}
-		e3 = m.Faces.Post(ctx, "/photos/analyse", map[string]string{"reference": account, "image": base64.StdEncoding.EncodeToString(img)}, &out)
+		e3 = m.Faces.Post(ctx, "/photos/analyse", map[string]string{"reference": ref, "image": base64.StdEncoding.EncodeToString(img)}, &out)
 		for _, f := range out.Faces {
 			faces = append(faces, profile.Face{Match: f.Match})
 		}

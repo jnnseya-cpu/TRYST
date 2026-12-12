@@ -129,6 +129,11 @@ type Session struct {
 	// StepUpUntil: both sign-in checks were repeated in this session; sensitive actions
 	// are allowed until then (5 minutes, 02 §3.3).
 	StepUpUntil time.Time `json:",omitempty"`
+	// Creds are the hex IDs of the passkeys that signed this session in (the first factor
+	// and, on a computer, the approving phone or second key). Revoking one of them ends it.
+	Creds []string `json:",omitempty"`
+	// seenSaved is when LastSeen was last written to storage (throttled; not stored).
+	seenSaved time.Time
 }
 
 // LoginAttempt is an in-flight two-factor login.
@@ -139,13 +144,15 @@ type LoginAttempt struct {
 	IdentityID  string
 	Attempt     *auth.Attempt
 	FirstCredID []byte
-	Assertion   *webauthn.SessionData // pending ceremony (first or second key)
-	QRToken     string
-	LivenessRef string // provider session for the face check (B2), set by liveness/begin
-	Approved    bool
-	Denied      bool
-	Delivered   bool
-	ExpiresAt   time.Time
+	// SecondCredID is the phone or second key that completed a computer sign-in.
+	SecondCredID []byte
+	Assertion    *webauthn.SessionData // pending ceremony (first or second key)
+	QRToken      string
+	LivenessRef  string // provider session for the face check (B2), set by liveness/begin
+	Approved     bool
+	Denied       bool
+	Delivered    bool
+	ExpiresAt    time.Time
 }
 
 type otpEntry struct {
@@ -183,6 +190,9 @@ type Store struct {
 	// in memory.
 	dirty     map[string]bool     // identity IDs to save
 	sessDirty map[string]*Session // token hash -> session to save (nil = delete)
+	// revoked lists accounts whose sessions were all ended during the request; the
+	// OnSessionsRevoked hook runs for each once the lock is released.
+	revoked map[string]bool
 }
 
 // get returns an identity and marks it to be saved after the request.
@@ -199,7 +209,7 @@ func NewStore() *Store {
 		identities: map[string]*Identity{}, byContact: map[string]string{}, sessions: map[string]*Session{},
 		regPending: map[string]*webauthn.SessionData{}, logins: map[string]*LoginAttempt{}, otps: map[string]*otpEntry{},
 		enrols: map[string]*enrolEntry{}, approvals: map[string]*approvalEntry{}, startCounts: map[string][]time.Time{},
-		dirty: map[string]bool{}, sessDirty: map[string]*Session{},
+		dirty: map[string]bool{}, sessDirty: map[string]*Session{}, revoked: map[string]bool{},
 	}
 }
 

@@ -33,7 +33,7 @@ func FuzzForgedCallsNeverPass(f *testing.F) {
 		r.Header.Set(headerTime, ts)
 		r.Header.Set(headerSig, sig)
 		h.ServeHTTP(httptest.NewRecorder(), r)
-		if reached && sig != digest(secret, caller, ts, method, r.URL.RequestURI(), body) {
+		if reached && sig != digest(secret, caller, ts, r.Header.Get(headerNonce), method, r.URL.RequestURI(), body) {
 			t.Fatalf("a forged call reached the handler: caller=%q ts=%q", caller, ts)
 		}
 	})

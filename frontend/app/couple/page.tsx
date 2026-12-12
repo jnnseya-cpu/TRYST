@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Shell } from "@/components/Shell";
 import { Action } from "@/components/Action";
+import { useGuarded } from "@/components/StepUp";
 import { api, getToken, problemTitle } from "@/lib/api";
 import { deviceId, label, type Vector } from "@/lib/intro";
 
@@ -15,6 +16,8 @@ export default function CouplePage() {
   const [token, setTokenIn] = useState("");
   const [preview, setPreview] = useState<{ inviter: string; version: number; vector: Vector } | null>(null);
   const [msg, setMsg] = useState("");
+  // Linking and changing the veto mode need the member to confirm it's them (D-76).
+  const { guarded, prompt } = useGuarded("Linking accounts and changing how vetoes work is protected.", setMsg);
   const tok = () => getToken();
 
   const load = useCallback(async () => {
@@ -30,9 +33,10 @@ export default function CouplePage() {
 
   async function call(path: string, method: string, body?: unknown) {
     setMsg("");
-    const r = await api<{ couple: Couple | null }>(path, { method, token: tok(), body });
-    if (r.status >= 300) return setMsg(problemTitle(r.data));
-    setC(r.data.couple);
+    await guarded(
+      () => api<{ couple: Couple | null }>(path, { method, token: tok(), body }),
+      (data) => setC((data as { couple: Couple | null }).couple),
+    );
   }
 
   async function makeInvite() {
@@ -54,6 +58,7 @@ export default function CouplePage() {
     <Shell>
       <p className="eyebrow">Couples</p>
       <h1>Couple link</h1>
+      {prompt}
       {c ? (
         <section className="card" data-testid="couple">
           <p>Linked with <strong>{c.partner}</strong>.</p>

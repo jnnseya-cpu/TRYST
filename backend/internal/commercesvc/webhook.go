@@ -3,6 +3,7 @@ package commercesvc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/jnnseya-cpu/tryst/backend/internal/metrics"
 	"io"
 	"log"
@@ -128,6 +129,7 @@ func (s *Service) apply(ev event) {
 			}
 			l := keys.Restore(a.Ledger)
 			l.CreditOnce(o.PaymentIntent, it.Keys, it.Key)
+			settleDebt(a, l)
 			a.Ledger = l.Entries()
 			a.Payments[o.PaymentIntent] = paymentRec{Item: it.Key, Amount: o.AmountTotal, At: now}
 			s.byPay[o.PaymentIntent] = id
@@ -278,10 +280,25 @@ func (s *Service) apply(ev event) {
 			a.Disputes++
 			log.Printf("chargeback opened on a %s payment", rec.Item)
 		}
-		if share > 0 {
+		// amount_refunded is cumulative: take back only what earlier events didn't. Keys
+		// already spent are recorded as owed, never written off.
+		done, seen := a.Reversed[o.PaymentIntent]
+		if !seen {
+			for _, e := range a.Ledger { // reversals recorded before Reversed was kept
+				if e.Ref == "charge.refunded:"+o.PaymentIntent || e.Ref == "charge.dispute.created:"+o.PaymentIntent {
+					done -= e.Delta
+				}
+			}
+		}
+		if n := share - done; n > 0 {
 			l := keys.Restore(a.Ledger)
-			l.DebitUpTo(ev.Type+":"+o.PaymentIntent, share, "payment_reversed")
+			got := l.DebitUpTo(fmt.Sprintf("reversal:%s:%d", o.PaymentIntent, share), n, "payment_reversed")
+			a.KeysDebt += n - got
 			a.Ledger = l.Entries()
+			if a.Reversed == nil {
+				a.Reversed = map[string]int{}
+			}
+			a.Reversed[o.PaymentIntent] = share
 		}
 		if it.Kind == "deposit" && (ev.Type == "charge.dispute.created" || o.AmountRefunded >= o.Amount) {
 			a.Deposit = ""

@@ -119,12 +119,26 @@ func (s *Server) loadAssurance(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) saveAssurance(ctx context.Context, a *AssuranceSession) {
+// saveAssurance writes the session's current state, or deletes its row once it is gone.
+func (s *Server) saveAssurance(ctx context.Context, sid string) {
 	if s.cfg.Persist == nil {
 		return
 	}
-	b, _ := json.Marshal(a)
-	if err := s.cfg.Persist.Put(ctx, "assurance", a.ID, b); err != nil {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	s.store.mu.Lock()
+	var b []byte
+	if a := s.as.sessions[sid]; a != nil {
+		b, _ = json.Marshal(a)
+	}
+	s.store.mu.Unlock()
+	var err error
+	if b == nil {
+		err = s.cfg.Persist.Delete(ctx, "assurance", sid)
+	} else {
+		err = s.cfg.Persist.Put(ctx, "assurance", sid, b)
+	}
+	if err != nil {
 		log.Printf("persist assurance failed: %v", err)
 	}
 }
@@ -184,10 +198,15 @@ func (s *Server) handleAssuranceStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !s.roomForAssurance() {
+		s.store.mu.Unlock()
+		fail(w, 503, "verification_unavailable", "Verification is busy right now. Please try again later.")
+		return
+	}
 	a := &AssuranceSession{ID: "as_" + randomHex(12), Account: id.ID(), Kind: in.Kind, State: "pending", Created: s.cfg.Now()}
 	s.as.sessions[a.ID] = a
 	s.store.mu.Unlock()
-	s.saveAssurance(r.Context(), a)
+	s.saveAssurance(r.Context(), a.ID)
 	u, err := s.cfg.Assurance.Start(r.Context(), *a, s.cfg.AssuranceReturnURL)
 	if err != nil {
 		log.Printf("assurance start (%s): %v", s.cfg.Assurance.Name(), err)
@@ -277,13 +296,14 @@ func (s *Server) applyAssurance(ctx context.Context, res AssuranceResult) (strin
 	default:
 		a.State = s.ageResult(id, res, now)
 	}
-	state := a.State
+	state, sid, recovery := a.State, a.ID, a.Recovery
 	s.store.mu.Unlock()
-	s.saveAssurance(ctx, a)
-	if a.Recovery != "" {
-		s.saveRecovery(ctx, a.Recovery)
+	s.saveAssurance(ctx, sid)
+	if recovery != "" {
+		s.saveRecovery(ctx, recovery)
 	}
 	s.flush(ctx)
+	s.fireRevoked()
 	return state, nil
 }
 
@@ -325,14 +345,20 @@ func (s *Server) promote(id *Identity) {
 	}
 }
 
-// revokeAll ends every session of an account. Caller holds the store lock.
-func (s *Server) revokeAll(account string) {
+// revokeAll ends every session of an account and queues the OnSessionsRevoked hook.
+// Caller holds the store lock.
+func (s *Server) revokeAll(account string) int {
+	n := 0
 	for th, se := range s.store.sessions {
 		if se.IdentityID == account {
 			delete(s.store.sessions, th)
+			delete(s.store.regPending, th)
 			s.store.sessDirty[th] = nil
+			n++
 		}
 	}
+	s.store.revoked[account] = true
+	return n
 }
 
 func (s *Server) handleConduct(w http.ResponseWriter, r *http.Request) {
@@ -383,6 +409,8 @@ func (s *Server) handleAssuranceStatus(w http.ResponseWriter, r *http.Request) {
 // BanMember copies a permanently removed member's document code to the ban list (ToS
 // 15.3: the declared exception that survives erasure). Lift undoes it after an appeal.
 func (s *Server) BanMember(ctx context.Context, account string, banned bool) {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	s.store.mu.Lock()
 	id := s.store.identities[account]
 	doc := ""

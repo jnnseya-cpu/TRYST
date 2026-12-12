@@ -125,27 +125,41 @@ func (s *Service) Erase(ctx context.Context, account string) (dsr.Receipt, error
 		rc.Erased++
 	}
 	delete(s.dirty, account)
-	var threads []string
+	// Conversations go, except one frozen for a safety review: that is evidence, kept under
+	// hold until the review ends (ciphertext TRYST can't read).
+	var threads, held []string
 	for id, t := range s.th.threads {
-		if t.has(account) {
-			threads = append(threads, id)
-			delete(s.th.threads, id)
+		if !t.has(account) {
+			continue
+		}
+		if t.State == "frozen" {
+			held = append(held, id)
+			continue
+		}
+		threads = append(threads, id)
+		delete(s.th.threads, id)
+	}
+	// The member's own check-in plans go. The other member's running plan stays, with its
+	// meet, until they end it (endSession removes the meet then).
+	var plans []string
+	for k, ss := range s.mt.sessions {
+		if ss.Member == account {
+			delete(s.mt.sessions, k) // trusted contacts go with them
+			plans = append(plans, k)
 		}
 	}
 	var meets []string
 	for id, m := range s.mt.meets {
-		for _, t := range threads {
-			if m.Thread == t {
-				meets = append(meets, id)
-				delete(s.mt.meets, id)
-			}
+		if !containsStr(threads, m.Thread) {
+			continue
 		}
-	}
-	var plans []string
-	for k, ss := range s.mt.sessions {
-		if ss.Member == account || containsStr(meets, ss.Meet) {
-			delete(s.mt.sessions, k) // trusted contacts go with them
-			plans = append(plans, k)
+		running := false
+		for _, ss := range s.mt.sessions {
+			running = running || (ss.Meet == id && !ss.Ended)
+		}
+		if !running {
+			meets = append(meets, id)
+			delete(s.mt.meets, id)
 		}
 	}
 	delete(s.th.devices, account)
@@ -177,6 +191,8 @@ func (s *Service) Erase(ctx context.Context, account string) (dsr.Receipt, error
 	}
 	delete(s.in.passed, account)
 	delete(s.in.saved, account)
+	delete(s.in.slates, account)
+	delete(s.in.handles, account)
 	keepStanding := s.standing[account] == "permanent"
 	if !keepStanding {
 		delete(s.standing, account)
@@ -221,6 +237,10 @@ func (s *Service) Erase(ctx context.Context, account string) (dsr.Receipt, error
 		del("couple", id)
 	}
 	del("slate_marks", account)
+	del("slate", account)
+	if len(held) > 0 {
+		rc.Retained = append(rc.Retained, "Conversations frozen for a safety review: kept under hold until the review ends; the messages are end-to-end encrypted and TRYST can't read them")
+	}
 	if keepStanding {
 		rc.Retained = append(rc.Retained, "Permanent-removal standing (ToS 15.3): kept so the person can't rejoin; no profile, photos or messages are kept with it")
 	} else {

@@ -35,7 +35,8 @@ type Access struct {
 
 	mu      sync.Mutex
 	keys    map[string]crypto.PublicKey
-	fetched time.Time
+	fetched time.Time // last successful fetch
+	tried   time.Time // last attempt
 }
 
 var (
@@ -44,6 +45,7 @@ var (
 	leeway      = 30 * time.Second
 	minRefetch  = time.Minute
 	maxKeyAge   = 6 * time.Hour
+	maxKeyServe = 24 * time.Hour // past this, cached keys aren't trusted without a refresh
 	maxTokenLen = 16 << 10
 )
 
@@ -58,26 +60,37 @@ func b64(s string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
 }
 
-// keyFor returns the key for kid, fetching the JWKS when it's unknown or stale (at most
-// once a minute, so a flood of bad tokens can't hammer the proxy).
+// keyFor returns the key for kid, fetching the JWKS when it's unknown or stale. At most one
+// fetch is attempted a minute, successful or not, and it runs outside the lock, so a flood
+// of bad tokens or a slow proxy can't hammer it or stall every staff request. If the proxy
+// stays down, cached keys are trusted for up to maxKeyServe and then refused (D-76).
 func (a *Access) keyFor(kid string) (crypto.PublicKey, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	now := a.now()
 	k, ok := a.keys[kid]
-	stale := a.now().Sub(a.fetched) > maxKeyAge
-	if ok && !stale {
+	age := now.Sub(a.fetched)
+	usable := ok && age <= maxKeyServe
+	if ok && age <= maxKeyAge {
+		a.mu.Unlock()
 		return k, nil
 	}
-	if a.now().Sub(a.fetched) < minRefetch && a.keys != nil {
-		if ok {
+	if !a.tried.IsZero() && now.Sub(a.tried) < minRefetch {
+		a.mu.Unlock()
+		if usable {
 			return k, nil
 		}
 		return nil, ErrNoKey
 	}
+	a.tried = now
+	a.mu.Unlock()
+
 	keys, err := a.fetch()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err != nil {
-		if ok {
-			return k, nil // keep serving with the cached key if the proxy is briefly down
+		if usable {
+			return k, nil // keep serving the cached key while the proxy is briefly down
 		}
 		return nil, err
 	}

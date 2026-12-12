@@ -27,9 +27,17 @@ const (
 	recoveryChecksTTL   = 24 * time.Hour     // the checks must be done within this
 	recoveryReadyTTL    = 7 * 24 * time.Hour // finish within this after the hold
 	recoverySessionTTL  = 15 * time.Minute
-	recoveryMaxPerDay   = 3
+	recoveryMaxPerDay   = 3 // per contact from one address
 	recoveryStateChecks = "checks"
 	recoveryStateHold   = "hold"
+	// recoveryIPMaxPerDay limits begins from one address across all contacts.
+	recoveryIPMaxPerDay = 30
+	// recoveryNoticesPerDay caps "recovery started" notices to one account. Further begins
+	// still work (the member's own recovery is never blocked), they just don't notify again.
+	recoveryNoticesPerDay = 5
+	// recoveryEndedKeep is how long a finished, failed or cancelled recovery still answers
+	// status in memory; its stored row is deleted when it ends.
+	recoveryEndedKeep = time.Hour
 )
 
 // Recovery is one recovery attempt, stored under the hash of its ID (the ID is the
@@ -42,7 +50,16 @@ type Recovery struct {
 	DocOK      bool      `json:"doc_ok,omitempty"`
 	HoldUntil  time.Time `json:"hold_until,omitempty"`
 	State      string    `json:"state"` // checks | hold | failed | cancelled | done
+	Ended      time.Time `json:"ended,omitempty"`
 }
+
+// ended reports a recovery that can never move again.
+func (rc *Recovery) ended() bool {
+	return rc.State == "failed" || rc.State == "cancelled" || rc.State == "done"
+}
+
+// end closes a recovery. Caller holds the store lock.
+func (rc *Recovery) end(state string, now time.Time) { rc.State, rc.Ended = state, now }
 
 // state reports the effective state, expiring stale attempts.
 func (rc *Recovery) state(now time.Time) string {
@@ -63,9 +80,11 @@ func (rc *Recovery) open(now time.Time) bool {
 }
 
 type recoveryState struct {
-	byHash    map[string]*Recovery
-	starts    map[string][]time.Time // contact hash -> recent begins
-	lockTries map[string][]time.Time // contact hash -> recent emergency-lock attempts
+	byHash map[string]*Recovery
+	// starts counts recent begins under "c|<contact hash>|<address>" (the per-caller
+	// limit), "ip|<address>" and "n|<contact hash>" (notices sent).
+	starts    map[string][]time.Time
+	lockTries map[string][]time.Time // contact hash -> recent failed emergency-lock attempts
 }
 
 func (s *Server) loadRecovery(ctx context.Context) error {
@@ -77,30 +96,39 @@ func (s *Server) loadRecovery(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, b := range docs {
+	now := s.cfg.Now()
+	for k, b := range docs {
 		var rc Recovery
-		if json.Unmarshal(b, &rc) == nil {
-			s.rec.byHash[rc.Hash] = &rc
+		if json.Unmarshal(b, &rc) != nil || rc.ended() || rc.state(now) == "expired" {
+			_ = s.cfg.Persist.Delete(ctx, "recovery", k) // nothing more can happen to it
+			continue
 		}
+		s.rec.byHash[rc.Hash] = &rc
 	}
 	return nil
 }
 
+// saveRecovery writes an open recovery, or deletes its row once it has ended or gone.
 func (s *Server) saveRecovery(ctx context.Context, hash string) {
 	if s.cfg.Persist == nil {
 		return
 	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	s.store.mu.Lock()
 	rc := s.rec.byHash[hash]
 	var b []byte
-	if rc != nil {
+	if rc != nil && !rc.ended() && rc.state(s.cfg.Now()) != "expired" {
 		b, _ = json.Marshal(rc)
 	}
 	s.store.mu.Unlock()
+	var err error
 	if b == nil {
-		return
+		err = s.cfg.Persist.Delete(ctx, "recovery", hash)
+	} else {
+		err = s.cfg.Persist.Put(ctx, "recovery", hash, b)
 	}
-	if err := s.cfg.Persist.Put(ctx, "recovery", hash, b); err != nil {
+	if err != nil {
 		log.Printf("persist recovery failed: %v", err)
 	}
 }
@@ -111,8 +139,23 @@ func (s *Server) notify(account, kind string) {
 	}
 }
 
+// recent keeps the times in list within window of now. Caller holds the store lock.
+func recent(list []time.Time, now time.Time, window time.Duration) []time.Time {
+	kept := list[:0]
+	for _, t := range list {
+		if now.Sub(t) < window {
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}
+
 // handleRecoveryBegin starts a recovery for a contact. The answer is the same whether or
 // not the contact has an account.
+//
+// Begins are limited per contact *and caller address*, so a stranger who knows the email
+// can use up only their own attempts, never the account holder's. Nothing here is a proof:
+// that comes from the provider checks on the account's own document.
 func (s *Server) handleRecoveryBegin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Contact string `json:"contact"`
@@ -122,35 +165,58 @@ func (s *Server) handleRecoveryBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch := contactHash(s.cfg.ContactPepper, in.Contact)
+	ip := s.clientIP(r)
+	callerKey, ipKey, noticeKey := "c|"+ch+"|"+ip, "ip|"+ip, "n|"+ch
 	now := s.cfg.Now()
 	s.store.mu.Lock()
-	recent := s.rec.starts[ch][:0]
-	for _, t := range s.rec.starts[ch] {
-		if now.Sub(t) < 24*time.Hour {
-			recent = append(recent, t)
-		}
+	if !s.roomForRecovery(callerKey, ipKey) {
+		s.store.mu.Unlock()
+		w.Header().Set("Retry-After", "3600")
+		fail(w, 503, "busy", "Recovery is busy right now. Please try again later.")
+		return
 	}
-	if len(recent) >= recoveryMaxPerDay {
-		s.rec.starts[ch] = recent
+	byCaller, byIP := recent(s.rec.starts[callerKey], now, 24*time.Hour), recent(s.rec.starts[ipKey], now, 24*time.Hour)
+	if len(byCaller) >= recoveryMaxPerDay || len(byIP) >= recoveryIPMaxPerDay {
+		s.rec.starts[callerKey], s.rec.starts[ipKey] = byCaller, byIP
 		s.store.mu.Unlock()
 		w.Header().Set("Retry-After", "86400")
 		fail(w, 429, "rate_limited", "Too many recovery attempts. Try again tomorrow.")
 		return
 	}
-	s.rec.starts[ch] = append(recent, now)
+	s.rec.starts[callerKey], s.rec.starts[ipKey] = append(byCaller, now), append(byIP, now)
+	notices := recent(s.rec.starts[noticeKey], now, 24*time.Hour)
+	notify := len(notices) < recoveryNoticesPerDay
+	if notify {
+		notices = append(notices, now)
+	}
+	s.rec.starts[noticeKey] = notices
 	raw := "rc_" + randomToken(24)
 	rc := &Recovery{Hash: tokenHash(raw), Started: now, State: recoveryStateChecks}
 	if acct, ok := s.store.byContact[ch]; ok {
 		if id := s.store.identities[acct]; id != nil && id.AnchorDoc != "" && id.Refused == "" {
 			rc.Account = acct
-			id.record(now, "recovery_started", "")
-			s.store.dirty[acct] = true
 		}
 	}
 	s.rec.byHash[rc.Hash] = rc
 	s.store.mu.Unlock()
-	s.saveRecovery(r.Context(), rc.Hash)
-	s.notify(rc.Account, "recovery_started")
+	// Saving and telling the member happen after the answer, for known and unknown
+	// contacts alike, so the response time doesn't say whether an account exists.
+	s.async(func(ctx context.Context) {
+		s.saveRecovery(ctx, rc.Hash)
+		if rc.Account == "" {
+			return
+		}
+		s.store.mu.Lock()
+		if id := s.store.identities[rc.Account]; id != nil {
+			id.record(now, "recovery_started", "")
+			s.store.dirty[rc.Account] = true
+		}
+		s.store.mu.Unlock()
+		s.flush(ctx)
+		if notify {
+			s.notify(rc.Account, "recovery_started")
+		}
+	})
 	writeJSON(w, http.StatusAccepted, map[string]any{"recovery_id": raw, "hold_hours": int(RecoveryHold.Hours())})
 }
 
@@ -209,6 +275,14 @@ func (s *Server) handleRecoveryCheck(w http.ResponseWriter, r *http.Request) {
 		s.store.mu.Unlock()
 		fail(w, http.StatusServiceUnavailable, "verification_unavailable", "Verification isn't available right now. Please try again later.")
 		return
+	case in.Kind == "liveness" && s.faceVerified(rc.Account) && !s.biometricConsent(rc.Account):
+		s.store.mu.Unlock()
+		faceConsentWithdrawn(w)
+		return
+	case !s.roomForAssurance():
+		s.store.mu.Unlock()
+		fail(w, http.StatusServiceUnavailable, "verification_unavailable", "Verification is busy right now. Please try again later.")
+		return
 	}
 	if s.cfg.AssuranceRoute != nil {
 		if err := s.cfg.AssuranceRoute(); err != nil {
@@ -220,7 +294,7 @@ func (s *Server) handleRecoveryCheck(w http.ResponseWriter, r *http.Request) {
 	a := &AssuranceSession{ID: "as_" + randomHex(12), Account: rc.Account, Kind: in.Kind, State: "pending", Created: s.cfg.Now(), Recovery: rc.Hash}
 	s.as.sessions[a.ID] = a
 	s.store.mu.Unlock()
-	s.saveAssurance(r.Context(), a)
+	s.saveAssurance(r.Context(), a.ID)
 	u, err := s.cfg.Assurance.Start(r.Context(), *a, s.cfg.RecoveryReturnURL)
 	if err != nil {
 		log.Printf("assurance start (%s): %v", s.cfg.Assurance.Name(), err)
@@ -247,7 +321,7 @@ func (s *Server) recoveryResult(a *AssuranceSession, id *Identity, res Assurance
 	anchors := admission.Derive(s.cfg.AnchorPepper, res.DocumentNumber, nil, "")
 	doc := hex.EncodeToString(anchors.Doc)
 	if res.DocumentNumber == "" || subtle.ConstantTimeCompare([]byte(doc), []byte(id.AnchorDoc)) != 1 {
-		rc.State = "failed" // one document only: no trying others
+		rc.end("failed", now) // one document only: no trying others
 		id.record(now, "recovery_failed", "")
 		return "document_mismatch"
 	}
@@ -274,7 +348,7 @@ func (s *Server) handleRecoveryCancel(w http.ResponseWriter, r *http.Request) {
 	var hashes []string
 	for h, rc := range s.rec.byHash {
 		if rc.Account == id.ID() && rc.open(now) {
-			rc.State = "cancelled"
+			rc.end("cancelled", now)
 			hashes = append(hashes, h)
 		}
 	}
@@ -320,7 +394,7 @@ func (s *Server) handleRecoveryFinish(w http.ResponseWriter, r *http.Request) {
 	id.Locked = false
 	code := s.issueEmergencyCode(id) // the old one may be spent or known to someone else
 	id.record(now, "recovered", "")
-	rc.State = "done"
+	rc.end("done", now)
 	tok := randomToken(32)
 	sess := &Session{IdentityID: id.ID(), Kind: RecoverySession, LastSeen: now, ExpiresAt: now.Add(recoverySessionTTL)}
 	s.store.sessions[tokenHash(tok)] = sess

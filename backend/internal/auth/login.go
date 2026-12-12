@@ -69,9 +69,19 @@ type Attempt struct {
 	Surface   Surface
 	StartedAt time.Time
 	passed    []Factor
+	until     time.Time // set by ExtendTo
 }
 
 const attemptTTL = 5 * time.Minute
+
+// ExtendTo lets the attempt run until t (never shorter than its normal 5 minutes). The
+// server uses it when the hosted face check starts, so the attempt lasts exactly as long
+// as the check is allowed to take.
+func (a *Attempt) ExtendTo(t time.Time) {
+	if t.After(a.until) {
+		a.until = t
+	}
+}
 
 // NewAttempt starts a login on a server-decided surface.
 func NewAttempt(s Surface, now time.Time) *Attempt { return &Attempt{Surface: s, StartedAt: now} }
@@ -82,7 +92,7 @@ func (a *Attempt) Pass(f Factor, now time.Time) error {
 	case SMSOTP, EmailOTP, MagicLink, StaffAssist:
 		return ErrNotAcceptedType
 	}
-	if now.Sub(a.StartedAt) > attemptTTL {
+	if now.Sub(a.StartedAt) > attemptTTL && now.After(a.until) {
 		return ErrExpired
 	}
 	req := RequiredFactors(a.Surface)

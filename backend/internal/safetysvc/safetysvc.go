@@ -15,6 +15,7 @@ package safetysvc
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,8 +30,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jnnseya-cpu/tryst/backend/internal/opsguard"
+
 	"github.com/jnnseya-cpu/tryst/backend/internal/enforcement"
 	"github.com/jnnseya-cpu/tryst/backend/internal/identity"
+	"github.com/jnnseya-cpu/tryst/backend/internal/metrics"
 	"github.com/jnnseya-cpu/tryst/backend/internal/outbox"
 	"github.com/jnnseya-cpu/tryst/backend/internal/problem"
 	"github.com/jnnseya-cpu/tryst/backend/internal/staffauth"
@@ -150,7 +154,9 @@ type Appeal struct {
 	Due      time.Time `json:"due"`
 	Text     string    `json:"text"`
 	Reviewer string    `json:"reviewer,omitempty"`
-	Outcome  string    `json:"outcome,omitempty"` // upheld | overturned
+	// Second is the second reviewer of an overturned permanent removal (D-76).
+	Second  string `json:"second,omitempty"`
+	Outcome string `json:"outcome,omitempty"` // upheld | overturned | overturn_pending
 }
 
 // Staff and StaffAuth are the shared staff sign-in (internal/staffauth): the sign-in
@@ -162,15 +168,16 @@ type (
 
 // Service is the HTTP handler for /v1/reports, /v1/appeals, /v1/me/standing and /ops/v1/*.
 type Service struct {
-	mu      sync.Mutex
-	members MemberAuth
-	staff   StaffAuth
-	dir     Directory
-	st      store.Store
-	now     func() time.Time
-	cases   map[string]*Case
-	chain   []AuditEntry
-	mux     *http.ServeMux
+	mu       sync.Mutex
+	auditKey []byte // set by SetAuditKey; nil only in tests
+	members  MemberAuth
+	staff    StaffAuth
+	dir      Directory
+	st       store.Store
+	now      func() time.Time
+	cases    map[string]*Case
+	chain    []AuditEntry
+	mux      *http.ServeMux
 	// Notices delivers a masked notice to a member (the notification service). May be nil.
 	Notices func(ctx context.Context, account, kind, link string) error
 	// Settings keeps the vendor keys leads enter in the console. Nil: not managed here.
@@ -243,6 +250,10 @@ func New(members MemberAuth, staff StaffAuth, dir Directory, st store.Store) (*S
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.HasPrefix(r.URL.Path, "/ops/") && !opsguard.Allowed(r) {
+		opsguard.Refuse(w) // D-76: the console API refuses cross-site posts
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 	// Deliver what this request queued now; the sweep retries anything that fails.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -349,6 +360,38 @@ type AuditEntry struct {
 	Detail string    `json:"detail"`
 	Prev   string    `json:"prev"`
 	Hash   string    `json:"hash"`
+	// Mac is HMAC-SHA256 of Hash under a key kept outside the safety database (D-76), so
+	// someone who can write the database can't rewrite the log without it showing.
+	Mac string `json:"mac,omitempty"`
+}
+
+func auditMac(key []byte, hash string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("tryst-audit/v1|" + hash))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// verifyMacs checks every entry's key-bound MAC.
+func verifyMacs(log []AuditEntry, key []byte) error {
+	for i, e := range log {
+		if !hmac.Equal([]byte(e.Mac), []byte(auditMac(key, e.Hash))) {
+			return fmt.Errorf("%w at %d (signature)", ErrTampered, i)
+		}
+	}
+	return nil
+}
+
+// SetAuditKey binds the audit log to a key held outside the database (production: derived
+// from the service's internal secret). It re-checks every stored entry and fails if one
+// was changed or written without the key.
+func (s *Service) SetAuditKey(key []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := verifyMacs(s.chain, key); err != nil {
+		return err
+	}
+	s.auditKey = key
+	return nil
 }
 
 func (e AuditEntry) digest() string {
@@ -377,11 +420,29 @@ func (s *Service) audit(ctx context.Context, staff, action, caseID, detail strin
 	}
 	e := AuditEntry{Seq: len(s.chain), At: s.now(), Staff: staff, Action: action, Case: caseID, Detail: detail, Prev: prev}
 	e.Hash = e.digest()
-	s.chain = append(s.chain, e)
-	b, _ := json.Marshal(e)
-	if err := s.st.Put(ctx, "audit", fmt.Sprintf("%012d", e.Seq), b); err != nil {
-		log.Printf("persist audit failed: %v", err)
+	if s.auditKey != nil {
+		e.Mac = auditMac(s.auditKey, e.Hash)
 	}
+	b, _ := json.Marshal(e)
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = s.st.Put(ctx, "audit", fmt.Sprintf("%012d", e.Seq), b); err == nil {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
+	}
+	if err != nil {
+		// Not appended in memory either, so the stored chain stays whole and the service
+		// still starts; the entry goes to the platform log (kept apart from this database)
+		// and the alert rule counts it (D-76).
+		metrics.Default.Inc("tryst_safety_audit_write_failures_total")
+		log.Printf("AUDIT WRITE FAILED (entry kept here instead): %s: %v", b, err)
+		return
+	}
+	s.chain = append(s.chain, e)
+	// The chain head goes to the platform log too: an outside record a database writer
+	// can't reach, against which a truncated log shows (D-76).
+	log.Printf("audit head %d %s", e.Seq, e.Hash)
 }
 
 // --- intake ---
@@ -501,12 +562,19 @@ func (s *Service) decisionsAbout(account string) []*Case {
 	return out
 }
 
-// standingOf is the member's current standing: the latest decision not overturned on appeal.
-// Caller holds s.mu.
+// severity orders standings: a later, lesser decision never undoes a heavier one, and a
+// permanent removal only ends when its own decision is overturned on appeal (D-76).
+var severity = map[string]int{"good": 0, "warn": 1, "shadow_limit": 2, "suspend": 3, "referral": 3, "permanent": 4}
+
+// standingOf is the member's current standing: the most severe decision not overturned on
+// appeal. Caller holds s.mu.
 func (s *Service) standingOf(account string) string {
 	standing := "good"
 	for _, c := range s.decisionsAbout(account) {
-		if c.Appeal == nil || c.Appeal.Outcome != "overturned" {
+		if c.Appeal != nil && c.Appeal.Outcome == "overturned" {
+			continue
+		}
+		if severity[c.Decision.Action] > severity[standing] {
 			standing = c.Decision.Action
 		}
 	}
@@ -607,7 +675,7 @@ type caseSummary struct {
 
 func (s *Service) summary(c *Case) caseSummary {
 	cat, _ := category(c.Category)
-	appeal := c.Appeal != nil && c.Appeal.Outcome == ""
+	appeal := c.Appeal != nil && (c.Appeal.Outcome == "" || c.Appeal.Outcome == "overturn_pending")
 	ext := externalPending(c)
 	due := c.Due
 	switch {
@@ -624,7 +692,7 @@ func externalPending(c *Case) bool { return c.ExternalRequired && c.External == 
 // inQueue reports whether a case still needs staff: undecided, an open appeal, or a
 // mandatory external report not yet recorded.
 func inQueue(c *Case) bool {
-	return c.State != "closed" || (c.Appeal != nil && c.Appeal.Outcome == "") || externalPending(c)
+	return c.State != "closed" || (c.Appeal != nil && (c.Appeal.Outcome == "" || c.Appeal.Outcome == "overturn_pending")) || externalPending(c)
 }
 
 func (s *Service) handleQueue(w http.ResponseWriter, r *http.Request) {
@@ -696,8 +764,8 @@ func (s *Service) handleCasePhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	if len(reason) < 10 {
-		fail(w, 422, "reason_required", "Record why you need to see the photo (at least 10 characters).")
+	if len(reason) < 10 || len(reason) > 500 {
+		fail(w, 422, "reason_required", "Record why you need to see the photo (at least 10 characters, at most 500).")
 		return
 	}
 	s.mu.Lock()
@@ -842,6 +910,7 @@ func (s *Service) handleConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.Decision.ConfirmBy = st.ID
+	c.Decision.At = s.now() // a removal takes effect when it's confirmed
 	c.State, c.Interim = "closed", false
 	s.save(r.Context(), c)
 	s.audit(r.Context(), st.ID, "confirm_permanent", c.ID, in.Reason)
@@ -867,7 +936,7 @@ func (s *Service) handleAppealDecision(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.cases[r.PathValue("id")]
-	if !ok || c.Appeal == nil || c.Appeal.Outcome != "" {
+	if !ok || c.Appeal == nil || (c.Appeal.Outcome != "" && c.Appeal.Outcome != "overturn_pending") {
 		fail(w, 409, "no_appeal", "No open appeal on this case.")
 		return
 	}
@@ -877,11 +946,35 @@ func (s *Service) handleAppealDecision(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "different_reviewer", "Appeals must be reviewed by someone who wasn't involved in the decision.")
 		return
 	}
-	c.Appeal.Reviewer = st.ID
-	if out.Upheld {
-		c.Appeal.Outcome = "upheld"
-	} else {
-		c.Appeal.Outcome = "overturned"
+	switch {
+	case c.Appeal.Outcome == "overturn_pending":
+		// Second look at overturning a permanent removal: a third person, different from
+		// the two who removed and the first reviewer.
+		if c.Appeal.Reviewer == st.ID {
+			fail(w, 403, "second_person_required", "A different person must confirm overturning a permanent removal.")
+			return
+		}
+		c.Appeal.Second = st.ID
+		if out.Upheld {
+			c.Appeal.Outcome = "upheld"
+		} else {
+			c.Appeal.Outcome = "overturned"
+		}
+	case !out.Upheld && c.Decision.Action == "permanent":
+		// Removing permanently took two people; undoing it takes two as well (D-76). The
+		// removal stays in force until the second reviewer agrees.
+		c.Appeal.Reviewer, c.Appeal.Outcome = st.ID, "overturn_pending"
+		s.save(r.Context(), c)
+		s.audit(r.Context(), st.ID, "appeal_overturn_proposed", c.ID, in.Reason)
+		writeJSON(w, 200, map[string]any{"appeal": c.Appeal})
+		return
+	default:
+		c.Appeal.Reviewer = st.ID
+		if out.Upheld {
+			c.Appeal.Outcome = "upheld"
+		} else {
+			c.Appeal.Outcome = "overturned"
+		}
 	}
 	s.save(r.Context(), c)
 	s.audit(r.Context(), st.ID, "appeal_"+c.Appeal.Outcome, c.ID, in.Reason)
@@ -896,7 +989,26 @@ func (s *Service) handleAuditVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := VerifyChain(s.chain)
+	// Re-read what is stored, not this copy in memory: tampering happens in the database.
+	all, rerr := s.st.All(r.Context(), "audit")
+	if rerr != nil {
+		fail(w, 503, "unavailable", "Couldn't read the audit log.")
+		return
+	}
+	stored := make([]AuditEntry, 0, len(all))
+	for _, k := range store.Keys(all) {
+		var e AuditEntry
+		if json.Unmarshal(all[k], &e) == nil {
+			stored = append(stored, e)
+		}
+	}
+	err := VerifyChain(stored)
+	if err == nil && s.auditKey != nil {
+		err = verifyMacs(stored, s.auditKey)
+	}
+	if err == nil && len(stored) != len(s.chain) {
+		err = fmt.Errorf("%w: %d stored, %d expected", ErrTampered, len(stored), len(s.chain))
+	}
 	writeJSON(w, 200, map[string]any{"ok": err == nil, "entries": len(s.chain)})
 }
 
@@ -961,7 +1073,9 @@ func (s *Service) handleExternalReport(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.cases[r.PathValue("id")]
-	if !ok || c.Decision == nil || c.Decision.Action == "dismiss" {
+	// A mandatory report (suspected minor) can be recorded whatever happened to the case
+	// afterwards: the duty to report doesn't end because a removal was rejected (D-76).
+	if !ok || (!c.ExternalRequired && (c.Decision == nil || c.Decision.Action == "dismiss")) {
 		fail(w, 409, "not_decided", "Record an external report only on an upheld case.")
 		return
 	}

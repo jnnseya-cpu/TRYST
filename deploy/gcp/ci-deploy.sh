@@ -14,11 +14,18 @@ gunzip -c images.tar.gz | docker load -q
 for img in api web ops; do docker tag "tryst-$img" "$reg/$img:$tag"; docker push -q "$reg/$img:$tag"; done
 digest() { docker inspect --format '{{index .RepoDigests 0}}' "$reg/$1:$tag"; }
 lb_ip="$(gcloud compute addresses describe "$vm" --global --project "$PROJECT" --format='value(address)')"
-gcloud compute scp deploy-files.tgz "$vm:/tmp/deploy-files.tgz" --zone "$zone" --project "$PROJECT" --tunnel-through-iap --quiet
+# A private upload folder (never a fixed name in /tmp), and files owned by root so nothing
+# root later runs can be changed by an unprivileged account on the VM (D-76).
+remote="$(gcloud compute ssh "$vm" --zone "$zone" --project "$PROJECT" --tunnel-through-iap --quiet --command 'mktemp -d' | tr -d '\r' | tail -n1)"
+case "$remote" in /tmp/tmp.*) ;; *) echo "unexpected upload folder: $remote"; exit 1 ;; esac
+gcloud compute scp deploy-files.tgz "$vm:$remote/deploy-files.tgz" --zone "$zone" --project "$PROJECT" --tunnel-through-iap --quiet
 gcloud compute ssh "$vm" --zone "$zone" --project "$PROJECT" --tunnel-through-iap --quiet --command \
-  "sudo install -d /opt/tryst && sudo tar -xzf /tmp/deploy-files.tgz -C /opt/tryst && rm -f /tmp/deploy-files.tgz && \
+  "sudo install -d -o root -g root -m 0755 /opt/tryst && sudo tar --no-same-owner --no-same-permissions -xzf $remote/deploy-files.tgz -C /opt/tryst && \
+   sudo chown -R root:root /opt/tryst && rm -rf $remote && \
    sudo LB_IP=$lb_ip /opt/tryst/deploy/gcp/deploy.sh $(digest api) $(digest web) $(digest ops)"
 for _ in $(seq 1 30); do
+  # -k: the name is pinned to the load balancer's address with --resolve; a new certificate
+  # can still be provisioning on the very first deploy.
   code="$(curl -sk -o /dev/null -w '%{http_code}' --resolve "$DOMAIN:443:$lb_ip" "https://$DOMAIN/" || true)"
   if [ "$code" = 200 ]; then echo "live: https://$DOMAIN ($tag)"; exit 0; fi
   sleep 10

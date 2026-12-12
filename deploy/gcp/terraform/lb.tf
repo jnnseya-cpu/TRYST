@@ -49,7 +49,7 @@ resource "google_compute_security_policy" "armor" {
     action      = "throttle"
     description = "Sign-in, recovery and emergency lock: 60 a minute per address"
     match {
-      expr { expression = "request.path.startsWith('/v1/auth/') || request.path.startsWith('/v1/emergency-lock')" }
+      expr { expression = "request.path.lower().startsWith('/v1/auth/') || request.path.lower().startsWith('/v1/emergency-lock')" }
     }
     rate_limit_options {
       conform_action = "allow"
@@ -57,6 +57,75 @@ resource "google_compute_security_policy" "armor" {
       enforce_on_key = "IP"
       rate_limit_threshold {
         count        = 60
+        interval_sec = 60
+      }
+    }
+  }
+  rule {
+    priority    = 1900 # before the wider sign-in rule: the first matching rule decides
+    action      = "throttle"
+    description = "Sign-up codes: 10 a minute per address (each one sends an email; D-76)"
+    match {
+      expr { expression = "request.path.lower().startsWith('/v1/auth/start')" }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 10
+        interval_sec = 60
+      }
+    }
+  }
+  rule {
+    priority    = 2200
+    action      = "throttle"
+    description = "Guessable codes and proofs: vouchers, couple invites, deletion proofs: 20 a minute per address"
+    match {
+      expr { expression = "request.path.lower().startsWith('/v1/vouchers') || request.path.lower().startsWith('/v1/couple/') || request.path.lower().startsWith('/v1/deletion-proofs')" }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 20
+        interval_sec = 60
+      }
+    }
+  }
+  rule {
+    priority    = 2300
+    action      = "throttle"
+    description = "Guide pages: 120 a minute per address (counts can't be flooded)"
+    match {
+      expr { expression = "request.path.lower().startsWith('/guides/')" }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 120
+        interval_sec = 60
+      }
+    }
+  }
+  rule {
+    priority    = 2900
+    action      = "throttle"
+    description = "Everything else: 600 a minute per address (scraping, floods; the app limits per account too)"
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config { src_ip_ranges = ["*"] }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 600
         interval_sec = 60
       }
     }

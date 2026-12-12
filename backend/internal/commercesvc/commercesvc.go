@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -130,6 +131,19 @@ type account struct {
 	Voucher    *voucherPlan          `json:"voucher_plan,omitempty"`
 	Disputes   int                   `json:"disputes,omitempty"`
 	Payments   map[string]paymentRec `json:"payments,omitempty"` // payment intent -> what it bought
+	// Reversed: Keys taken back so far per payment (refunds are cumulative, so each event
+	// takes only the difference). KeysDebt: Keys already spent when a payment was reversed,
+	// owed and taken from the next Keys credited.
+	Reversed map[string]int `json:"reversed,omitempty"`
+	KeysDebt int            `json:"keys_debt,omitempty"`
+}
+
+// settleDebt takes owed Keys from the balance after a credit. Caller holds s.mu.
+func settleDebt(a *account, l *keys.Ledger) {
+	if a.KeysDebt <= 0 {
+		return
+	}
+	a.KeysDebt -= l.DebitUpTo(fmt.Sprintf("debt:%d", len(l.Entries())), a.KeysDebt, "debt_settled")
 }
 
 type paymentRec struct {
@@ -650,6 +664,7 @@ func (s *Service) handleRedeem(w http.ResponseWriter, r *http.Request) {
 		}
 		l := keys.Restore(a.Ledger)
 		l.CreditOnce("voucher:"+id[:16], n, "voucher")
+		settleDebt(a, l)
 		a.Ledger = l.Entries()
 	case parts[0] == "plan" && len(parts) == 3:
 		days := 0

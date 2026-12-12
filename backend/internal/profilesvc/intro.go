@@ -21,6 +21,7 @@ package profilesvc
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -92,6 +93,18 @@ type Handshake struct {
 	Decisions map[string]string `json:"decisions"` // account -> accept | decline
 	State     string            `json:"state"`     // open | accepted | declined
 	ThreadID  string            `json:"thread_id,omitempty"`
+	// Modes is each couple side's veto mode when the handshake opened; a later change
+	// doesn't apply to it.
+	Modes [2]string `json:"modes,omitempty"`
+}
+
+// dailySlate is the cards a viewer was shown today: at most slateSize a day, whatever
+// changes (passes, intake, area), so nobody can page through members.
+type dailySlate struct {
+	Account string   `json:"account"`
+	Day     string   `json:"day"`
+	IDs     []string `json:"ids"`
+	Explore []string `json:"explore,omitempty"`
 }
 
 type introState struct {
@@ -101,11 +114,34 @@ type introState struct {
 	saved      map[string]map[string]bool
 	couples    map[string]*coupleLink
 	invites    map[string]*coupleInvite // token hash -> invite
+	slates     map[string]*dailySlate
+	key        []byte                       // slate handles (a namespace apart from Tonight's)
+	handles    map[string]map[string]string // viewer → slate handle → member
 }
 
 func newIntroState() *introState {
 	return &introState{intents: map[string]*Intent{}, handshakes: map[string]*Handshake{}, passed: map[string]map[string]bool{},
-		saved: map[string]map[string]bool{}, couples: map[string]*coupleLink{}, invites: map[string]*coupleInvite{}}
+		saved: map[string]map[string]bool{}, couples: map[string]*coupleLink{}, invites: map[string]*coupleInvite{},
+		slates: map[string]*dailySlate{}, key: randKey(), handles: map[string]map[string]string{}}
+}
+
+func randKey() []byte {
+	k := make([]byte, 32)
+	_, _ = rand.Read(k)
+	return k
+}
+
+// handle is the viewer's slate handle for a member. Tonight's handles are a separate
+// namespace: one never resolves as the other.
+func (st *introState) handle(viewer, member string) string {
+	m := hmac.New(sha256.New, st.key)
+	m.Write([]byte("slate|" + viewer + "|" + member))
+	h := "s" + hex.EncodeToString(m.Sum(nil))[:23]
+	if st.handles[viewer] == nil {
+		st.handles[viewer] = map[string]string{}
+	}
+	st.handles[viewer][h] = member
+	return h
 }
 
 func introID(prefix string) string {
@@ -147,6 +183,14 @@ func (s *Service) loadIntro(ctx context.Context) error {
 		var c coupleLink
 		err := json.Unmarshal(b, &c)
 		s.in.couples[c.ID] = &c
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := load("slate", func(b []byte) error {
+		var d dailySlate
+		err := json.Unmarshal(b, &d)
+		s.in.slates[d.Account] = &d
 		return err
 	}); err != nil {
 		return err
@@ -217,6 +261,21 @@ func validVector(v Vector) bool {
 	return true
 }
 
+const (
+	maxIntakePerDay  = 3
+	identityCooldown = 30 * 24 * time.Hour
+)
+
+// identityChangedAt is when "who you are" last changed (zero if it never has).
+func identityChangedAt(h []Vector) time.Time {
+	for i := len(h) - 1; i > 0; i-- {
+		if h[i].Identity != h[i-1].Identity {
+			return h[i].ConfirmedAt
+		}
+	}
+	return time.Time{}
+}
+
 func (s *Service) handleVector(w http.ResponseWriter, r *http.Request) {
 	_, p, ok := s.member(w, r)
 	if !ok {
@@ -240,7 +299,26 @@ func (s *Service) handleVectorConfirm(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "validation_failed", "Choose from the lists: who you are, who you want to meet and what you're looking for.")
 		return
 	}
-	v.Version, v.ConfirmedAt = len(p.VectorHistory)+1, s.now().UTC()
+	// Limits on changing answers: who you are once in 30 days, and at most 3 changes a day,
+	// so answers can't be cycled to see more of who is on TRYST.
+	now := s.now()
+	today := 0
+	for _, h := range p.VectorHistory {
+		if now.Sub(h.ConfirmedAt) < 24*time.Hour {
+			today++
+		}
+	}
+	if today >= maxIntakePerDay {
+		fail(w, 429, "intake_cooldown", "You've changed your answers 3 times today. You can change them again tomorrow.")
+		return
+	}
+	if p.Vector != nil && p.Vector.Identity != v.Identity {
+		if at := identityChangedAt(p.VectorHistory); !at.IsZero() && now.Sub(at) < identityCooldown {
+			fail(w, 429, "identity_cooldown", "You can change who you are once every 30 days.")
+			return
+		}
+	}
+	v.Version, v.ConfirmedAt = len(p.VectorHistory)+1, now.UTC()
 	if v.HardLimits == nil {
 		v.HardLimits = []string{}
 	}
@@ -346,7 +424,7 @@ func (s *Service) score(viewer, member string) scored {
 	if ii > 0 {
 		out.reasons = append(out.reasons, "shared_interests")
 	}
-	if km <= 10 {
+	if km <= 10 && !m.CityOnly { // a city-only member's district isn't hinted at
 		out.reasons = append(out.reasons, "nearby")
 	} else {
 		out.reasons = append(out.reasons, "same_city")
@@ -391,6 +469,48 @@ func (s *Service) slateFor(viewer string) []scored {
 	return top
 }
 
+// todaySlate is the viewer's slate for today: the cards issued so far (topped up to
+// slateSize from new candidates, never beyond), minus passes and anyone who no longer
+// passes Stage 0. Caller holds the lock.
+func (s *Service) todaySlate(ctx context.Context, viewer string) []scored {
+	day := s.now().UTC().Format("2006-01-02")
+	ds := s.in.slates[viewer]
+	if ds == nil || ds.Day != day {
+		ds = &dailySlate{Account: viewer, Day: day}
+		s.in.slates[viewer] = ds
+	}
+	if len(ds.IDs) < slateSize {
+		issued := setOf(ds.IDs)
+		added := false
+		for _, c := range s.slateFor(viewer) {
+			if len(ds.IDs) >= slateSize {
+				break
+			}
+			if issued[c.id] {
+				continue
+			}
+			ds.IDs = append(ds.IDs, c.id)
+			if c.explore {
+				ds.Explore = append(ds.Explore, c.id)
+			}
+			added = true
+		}
+		if added {
+			s.put(ctx, "slate", viewer, ds)
+		}
+	}
+	var out []scored
+	for _, id := range ds.IDs {
+		if s.in.passed[viewer][id] || !s.stage0(viewer, id) {
+			continue
+		}
+		c := s.score(viewer, id)
+		c.explore = slices.Contains(ds.Explore, id)
+		out = append(out, c)
+	}
+	return out
+}
+
 type card struct {
 	Handle      string   `json:"handle"`
 	DisplayName string   `json:"display_name"`
@@ -422,9 +542,9 @@ func (s *Service) cardFor(viewer string, c scored) card {
 	v, m := s.data[viewer], s.data[c.id]
 	va, _ := areaByID(v.AreaID)
 	ma, _ := areaByID(m.AreaID)
-	label, _ := profile.DistanceBand(va.Cell, ma.Cell)
+	label := distanceLabel(va, ma, m.CityOnly)
 	shown, _ := s.visiblePhotos(m)
-	return card{Handle: s.tn.handle(viewer, c.id), DisplayName: m.DisplayName, Age: s.ageOf(m), Area: ma.Label(m.CityOnly),
+	return card{Handle: s.in.handle(viewer, c.id), DisplayName: m.DisplayName, Age: s.ageOf(m), Area: ma.Label(m.CityOnly),
 		Distance: label, Couple: s.coupleOf(c.id) != nil, Shapes: shared(v.Vector.Shapes, m.Vector.Shapes),
 		Interests: shared(v.Vector.Interests, m.Vector.Interests), Photos: len(shown), Reasons: c.reasons,
 		Exploration: c.explore, Saved: s.in.saved[viewer][c.id], IntentSent: s.sentTo(viewer, c.id) != nil}
@@ -459,7 +579,7 @@ func (s *Service) handleSlate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cards := []card{}
-	for _, c := range s.slateFor(acc.ID) {
+	for _, c := range s.todaySlate(r.Context(), acc.ID) {
 		cards = append(cards, s.cardFor(acc.ID, c))
 	}
 	writeJSON(w, 200, map[string]any{"cards": cards, "free_left": s.freeLeft(acc.ID), "unlimited": s.unlimited(acc.ID)})
@@ -467,7 +587,7 @@ func (s *Service) handleSlate(w http.ResponseWriter, r *http.Request) {
 
 // introResolve maps a viewer's handle to a member who still passes Stage 0.
 func (s *Service) introResolve(viewer, handle string) (string, bool) {
-	id, ok := s.tn.handles[viewer][handle]
+	id, ok := s.in.handles[viewer][handle]
 	if !ok || !s.stage0(viewer, id) {
 		return "", false
 	}
@@ -511,7 +631,7 @@ func (s *Service) handleMark(kind string) http.HandlerFunc {
 			Handle string `json:"handle"`
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, maxJSON)).Decode(&in)
-		id, ok := s.tn.handles[acc.ID][in.Handle]
+		id, ok := s.in.handles[acc.ID][in.Handle]
 		if !ok {
 			fail(w, 404, "not_found", "Not found")
 			return
@@ -711,7 +831,7 @@ func (s *Service) handleIntents(w http.ResponseWriter, r *http.Request) {
 	}
 	hs := []map[string]any{}
 	for _, h := range s.in.handshakes {
-		if side := h.side(acc.ID); side >= 0 {
+		if side := s.sideIdx(h, acc.ID); side >= 0 {
 			hs = append(hs, s.handshakeView(acc.ID, h))
 		}
 	}
@@ -763,6 +883,44 @@ func (h *Handshake) side(account string) int {
 	return -1
 }
 
+// sideIdx is the account's side, counting a partner only while still linked to that side's
+// lead: after a couple dissolves, the ex-partner has no part in it. Caller holds the lock.
+func (s *Service) sideIdx(h *Handshake, account string) int {
+	n := h.side(account)
+	if n < 0 || account == h.Leads[n] || s.linked(h.Leads[n], account) {
+		return n
+	}
+	return -1
+}
+
+func (s *Service) linked(a, b string) bool {
+	c := s.coupleOf(a)
+	return c != nil && c.partner(a) == b
+}
+
+// detachCouple rebuilds open handshakes that held a couple which has just dissolved: each
+// such side goes back to its lead alone, who decides again. Caller holds the lock.
+func (s *Service) detachCouple(ctx context.Context, c *coupleLink) {
+	for _, h := range s.in.handshakes {
+		if h.State != "open" {
+			continue
+		}
+		changed := false
+		for n, side := range h.Sides {
+			if len(side) == 2 && slices.Contains(side, c.ProfileA) && slices.Contains(side, c.ProfileB) {
+				for _, m := range side {
+					delete(h.Decisions, m)
+				}
+				h.Sides[n], h.Modes[n] = []string{h.Leads[n]}, ""
+				changed = true
+			}
+		}
+		if changed {
+			s.put(ctx, "handshake", h.ID, h)
+		}
+	}
+}
+
 func (s *Service) sideOf(account string) []string {
 	if c := s.coupleOf(account); c != nil {
 		return []string{account, c.partner(account)}
@@ -777,6 +935,11 @@ func (s *Service) openHandshake(ctx context.Context, a, b string) *Handshake {
 		}
 	}
 	h := &Handshake{ID: introID("hs_"), Sides: [2][]string{s.sideOf(a), s.sideOf(b)}, Leads: [2]string{a, b}, Created: s.now(), Decisions: map[string]string{}, State: "open"}
+	for n, lead := range h.Leads {
+		if c := s.coupleOf(lead); c != nil {
+			h.Modes[n] = c.VetoMode
+		}
+	}
 	s.in.handshakes[h.ID] = h
 	s.put(ctx, "handshake", h.ID, h)
 	for _, side := range h.Sides {
@@ -799,21 +962,28 @@ func toDecision(d string) couple.Decision {
 
 // sideDecision applies a couple's veto mode to its side. Caller holds the lock.
 func (s *Service) sideDecision(h *Handshake, n int) couple.Decision {
-	side := h.Sides[n]
+	side, lead := h.Sides[n], h.Leads[n]
 	if len(side) == 1 {
 		return toDecision(h.Decisions[side[0]])
 	}
-	mode := "either"
-	if c := s.coupleOf(side[0]); c != nil {
-		mode = c.VetoMode
+	partner := side[0]
+	if partner == lead {
+		partner = side[1]
 	}
-	return couple.CoupleDecision(mode, toDecision(h.Decisions[side[0]]), toDecision(h.Decisions[side[1]]))
+	if !s.linked(lead, partner) {
+		return toDecision(h.Decisions[lead]) // no longer a couple: only the lead decides
+	}
+	mode := h.Modes[n]
+	if mode == "" {
+		mode = "both" // recorded before modes were kept: the stricter rule
+	}
+	return couple.CoupleDecision(mode, toDecision(h.Decisions[lead]), toDecision(h.Decisions[partner]))
 }
 
 // handshakeView is the caller's own, asymmetric brief (02 §6.2): the other side's card and
 // what the two sides share, never the other side's full vector or their decision.
 func (s *Service) handshakeView(viewer string, h *Handshake) map[string]any {
-	n := h.side(viewer)
+	n := s.sideIdx(h, viewer)
 	other := h.Leads[1-n]
 	out := map[string]any{"id": h.ID, "state": h.State, "your_decision": h.Decisions[viewer]}
 	if o := s.data[other]; o != nil && s.data[viewer] != nil && s.data[viewer].Vector != nil && o.Vector != nil {
@@ -839,7 +1009,7 @@ func (s *Service) handleBrief(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.mu.Unlock()
 	h := s.in.handshakes[r.PathValue("id")]
-	if h == nil || h.side(acc.ID) < 0 {
+	if h == nil || s.sideIdx(h, acc.ID) < 0 {
 		fail(w, 404, "not_found", "Not found")
 		return
 	}
@@ -857,7 +1027,7 @@ func (s *Service) handleDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, maxJSON)).Decode(&in)
 	h := s.in.handshakes[r.PathValue("id")]
-	if h == nil || h.side(acc.ID) < 0 {
+	if h == nil || s.sideIdx(h, acc.ID) < 0 {
 		fail(w, 404, "not_found", "Not found")
 		return
 	}
@@ -908,7 +1078,7 @@ func (s *Service) handleEnvoyProposals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	props := []map[string]any{}
-	for _, c := range s.slateFor(acc.ID) {
+	for _, c := range s.todaySlate(r.Context(), acc.ID) {
 		if len(props) == envoyProposals {
 			break
 		}

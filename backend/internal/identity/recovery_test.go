@@ -72,9 +72,13 @@ func TestStepUpGuardsDevices(t *testing.T) {
 	only := devs[0].(map[string]any)["id"].(string)
 	g.h.mustStatus(g.h.do("DELETE", "/v1/auth/devices/"+only, nil, tok, uaIPhone), 409) // last device
 
-	// Adding a second device now works, and then the first can be removed.
-	g.h.register(tok, uaIPhone, newSoftAuth(t, "platform"))
+	// Adding a second device now works, and then the first can be removed. That ends the
+	// sessions the removed passkey signed in, this one included.
+	second := newSoftAuth(t, "platform")
+	g.h.register(tok, uaIPhone, second)
 	g.h.mustStatus(g.h.do("DELETE", "/v1/auth/devices/"+only, nil, tok, uaIPhone), 204)
+	g.h.mustStatus(g.h.me(tok), 401)
+	tok = g.login(second)
 
 	for range 4 { // phone sessions idle out after 2 minutes; keep this one alive
 		g.h.clock.add(90 * time.Second)
@@ -163,6 +167,7 @@ func TestRecoveryNeedsSameDocumentAndHold(t *testing.T) {
 	if s := g.recoveryState(rid)["state"]; s != "hold" {
 		t.Fatalf("state: %v", s)
 	}
+	g.srv.bg.Wait() // the "recovery started" notice is sent after the answer
 	if n := notes.all(); !strings.Contains(n, "recovery_started") || !strings.Contains(n, "recovery_hold") {
 		t.Fatalf("member not told: %s", n)
 	}

@@ -16,16 +16,19 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 out="${BACKUP_DIR:?BACKUP_DIR is required}/$stamp"
 keys_out="${KEYS_BACKUP_DIR:-$BACKUP_DIR}/$stamp"
 mkdir -p "$out" "$keys_out"
-for db in IDENTITY PROFILE KEYS SAFETY COMMERCE LEDGER; do
+dbs="IDENTITY PROFILE KEYS SAFETY COMMERCE LEDGER"
+[ -n "${DATABASE_URL_GROWTH:-}" ] && dbs="$dbs GROWTH" # growth intelligence (D-73), when present
+for db in $dbs; do
   var="DATABASE_URL_$db"
   dsn="${!var:?$var is required}"
   name=$(echo "$db" | tr '[:upper:]' '[:lower:]')
   dir="$out"; [ "$db" = KEYS ] && dir="$keys_out"
-  pg_dump --format=custom --no-owner --no-privileges --dbname="$dsn" --file="$dir/$name.dump"
   if [ -n "${BACKUP_KEY_FILE:-}" ]; then
-    openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" \
-      -in "$dir/$name.dump" -out "$dir/$name.dump.enc"
-    rm -f "$dir/$name.dump"
+    # Streamed straight into the cipher: no plaintext dump ever touches the disk (D-76).
+    pg_dump --format=custom --no-owner --no-privileges --dbname="$dsn" |
+      openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" -out "$dir/$name.dump.enc"
+  else
+    pg_dump --format=custom --no-owner --no-privileges --dbname="$dsn" --file="$dir/$name.dump"
   fi
 done
 ( cd "$out" && sha256sum ./* > MANIFEST.sha256 )

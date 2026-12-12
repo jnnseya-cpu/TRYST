@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/hex"
+	"strings"
 
 	"github.com/jnnseya-cpu/tryst/backend/internal/admission"
 
@@ -39,8 +40,9 @@ func (s *Server) Export(_ context.Context, account string) (any, error) {
 	}, nil
 }
 
-// Erase removes the account, its passkeys and every session. The contact hash goes with it,
-// so the same email or phone can be used to join again.
+// Erase removes the account, its passkeys, every session, its identity checks and its
+// recoveries. The contact hash goes with it, so the same email or phone can be used to
+// join again.
 func (s *Server) Erase(ctx context.Context, account string) (dsr.Receipt, error) {
 	rc := dsr.Receipt{Part: "identity"}
 	s.store.mu.Lock()
@@ -49,26 +51,67 @@ func (s *Server) Erase(ctx context.Context, account string) (dsr.Receipt, error)
 			s.as.index.Remove(account, admission.Anchors{Doc: b}) // a ban, if any, stays (ToS 15.3)
 		}
 		delete(s.store.byContact, i.ContactHash)
+		delete(s.rec.lockTries, i.ContactHash)
+		delete(s.rec.starts, "n|"+i.ContactHash)
+		for k := range s.rec.starts {
+			if strings.HasPrefix(k, "c|"+i.ContactHash+"|") {
+				delete(s.rec.starts, k)
+			}
+		}
 		delete(s.store.identities, account)
 		s.store.dirty[account] = true // flush deletes it
 		rc.Erased++
 	}
-	for th, se := range s.store.sessions {
-		if se.IdentityID == account {
-			delete(s.store.sessions, th)
-			s.store.sessDirty[th] = nil
-			rc.Erased++
+	rc.Erased += s.revokeAll(account)
+	for k, la := range s.store.logins {
+		if la.IdentityID == account || la.ExpectID == account {
+			delete(s.store.logins, k)
+		}
+	}
+	for k, e := range s.store.enrols {
+		if e.IdentityID == account {
+			delete(s.store.enrols, k)
+		}
+	}
+	var checks, recoveries []string
+	for sid, a := range s.as.sessions {
+		if a.Account == account {
+			delete(s.as.sessions, sid)
+			checks = append(checks, sid)
+		}
+	}
+	for h, r := range s.rec.byHash {
+		if r.Account == account {
+			delete(s.rec.byHash, h)
+			recoveries = append(recoveries, h)
 		}
 	}
 	s.store.mu.Unlock()
 	s.flush(ctx)
+	s.fireRevoked()
 	if s.cfg.Persist == nil {
 		return rc, nil
+	}
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	for _, sid := range checks {
+		if err := s.cfg.Persist.Delete(ctx, "assurance", sid); err != nil {
+			return rc, err
+		}
+		rc.Erased++
+	}
+	for _, h := range recoveries {
+		if err := s.cfg.Persist.Delete(ctx, "recovery", h); err != nil {
+			return rc, err
+		}
+		rc.Erased++
 	}
 	// Idempotent: also clear anything a previous, interrupted erasure left behind.
 	if err := s.cfg.Persist.Delete(ctx, "identity", account); err != nil {
 		return rc, err
 	}
+	// Check and recovery rows left by an interrupted erasure were loaded at start-up, so
+	// the passes above already found them.
 	return rc, nil
 }
 

@@ -85,6 +85,17 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request, op string, body
 	id, h := op+"|"+key, digest(string(body))
 	s.mu.Lock()
 	prev, seen := s.dedup[id]
+	if !seen {
+		if s.running[id] { // a concurrent first request: don't run the operation twice
+			s.mu.Unlock()
+			writeJSON(w, 409, map[string]any{"code": "idempotency_in_progress", "message": "This request is still being handled. Try again in a moment."})
+			return
+		}
+		if s.running == nil {
+			s.running = map[string]bool{}
+		}
+		s.running[id] = true
+	}
 	s.mu.Unlock()
 	if seen {
 		if prev.Hash != h {
@@ -97,6 +108,11 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request, op string, body
 		_, _ = w.Write(prev.Body)
 		return
 	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, id)
+		s.mu.Unlock()
+	}()
 	status, out, err := fn()
 	if err != nil {
 		writeErr(w, err)
@@ -104,8 +120,15 @@ func (s *Service) replay(w http.ResponseWriter, r *http.Request, op string, body
 	}
 	b, _ := json.Marshal(out)
 	s.mu.Lock()
-	s.dedup[id] = dedupEntry{Hash: h, Status: status, Body: b}
+	now := s.now()
+	s.dedup[id] = dedupEntry{Hash: h, Status: status, Body: b, At: now}
 	_ = s.put(r.Context(), kDedup, id, s.dedup[id])
+	for k, e := range s.dedup { // prune expired keys
+		if !e.At.IsZero() && now.Sub(e.At) > dedupKeep {
+			delete(s.dedup, k)
+			_ = s.st.Delete(r.Context(), kDedup, k)
+		}
+	}
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

@@ -31,7 +31,7 @@ func (s *Service) Export(_ context.Context, account string) (any, error) {
 	}
 	return map[string]any{
 		"billing_reference": a.BillingRef, "subscriptions": a.Subs, "payments": pays, "keys_ledger": a.Ledger,
-		"keys": keys.Restore(a.Ledger).Balance(), "deposit_paid": a.Deposit != "", "voucher_plan": a.Voucher,
+		"keys": keys.Restore(a.Ledger).Balance(), "keys_owed": a.KeysDebt, "deposit_paid": a.Deposit != "", "voucher_plan": a.Voucher,
 		"note": "Card details are held only by our payment processor, never by us.",
 	}, nil
 }

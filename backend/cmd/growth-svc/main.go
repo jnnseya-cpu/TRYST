@@ -29,6 +29,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jnnseya-cpu/tryst/backend/internal/opsguard"
+
 	"github.com/jnnseya-cpu/tryst/backend/internal/growth"
 	"github.com/jnnseya-cpu/tryst/backend/internal/metrics"
 	"github.com/jnnseya-cpu/tryst/backend/internal/staffauth"
@@ -130,6 +132,13 @@ func serve(a *app) {
 			cancel()
 		}
 	}()
+	go func() { // guide counters are batched (D-76)
+		for range time.Tick(5 * time.Second) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			a.svc.FlushCounts(ctx)
+			cancel()
+		}
+	}()
 	go func() { // hourly: pull the platform's weekly counts and re-score
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -147,7 +156,7 @@ func serve(a *app) {
 			log.Fatalf("public listener: %v", err)
 		}
 	}()
-	hs := &http.Server{Addr: ":" + svcenv.Env("PORT", "8083"), Handler: metrics.Default.Middleware(svcenv.APIHeaders(routes(a))),
+	hs := &http.Server{Addr: ":" + svcenv.Env("PORT", "8083"), Handler: metrics.Default.Middleware(svcenv.APIHeaders(opsguard.Wrap(routes(a)))),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
@@ -156,6 +165,7 @@ func serve(a *app) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		_ = pub.Shutdown(ctx)
+		a.svc.FlushCounts(ctx)
 		_ = hs.Shutdown(ctx)
 	}()
 	log.Printf("growth-svc (%s) staff API on %s, guide pages on %s", a.mode, hs.Addr, pub.Addr)

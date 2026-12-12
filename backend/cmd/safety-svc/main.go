@@ -25,6 +25,8 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -96,6 +98,11 @@ func build() *app {
 	svcenv.SingleInstance(ctx, st, "tryst-safety-svc") // state is in memory: one copy only
 	svc, err := safetysvc.New(safetysvc.RemoteMembers{C: toPlatform}, staff, safetysvc.RemoteDirectory{C: toPlatform}, st)
 	if err != nil {
+		log.Fatal(err)
+	}
+	// The audit log's key lives outside the safety database (D-76): derived from this
+	// service's internal secret, so a database writer alone can't rewrite the log.
+	if err := svc.SetAuditKey(auditKey(svcenv.InternalSecret(mode, "INTERNAL_SECRET_SAFETY"))); err != nil {
 		log.Fatal(err)
 	}
 	svc.Notices = safetysvc.RemoteNotices(toPlatform)
@@ -249,4 +256,11 @@ func runAdmin(a *app, args []string) int {
 	b, _ := json.MarshalIndent(out, "", "  ")
 	fmt.Println(string(b))
 	return 0
+}
+
+// auditKey derives the audit-log key from the internal secret, so the two never coincide.
+func auditKey(secret []byte) []byte {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("tryst-safety-audit-key/v1"))
+	return m.Sum(nil)
 }

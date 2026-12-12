@@ -78,9 +78,19 @@ func broadens(old, next Policy) bool {
 // hidden reports a member who must not appear anywhere (paused, vanished or locked).
 func hidden(p *memberProfile) bool { return p == nil || p.Status != statusActive }
 
-func (s *Service) areaCell(p *memberProfile) string {
-	a, _ := areaByID(p.AreaID)
-	return a.Cell
+// recentCells is the member's area cell now and every cell they held in the last 14 days.
+func (s *Service) recentCells(p *memberProfile) []string {
+	var out []string
+	if a, ok := areaByID(p.AreaID); ok {
+		out = append(out, a.Cell)
+	}
+	cut := s.now().Add(-areaMemory)
+	for _, h := range p.AreaHistory {
+		if a, ok := areaByID(h.AreaID); ok && h.Until.After(cut) && !slices.Contains(out, a.Cell) {
+			out = append(out, a.Cell)
+		}
+	}
+	return out
 }
 
 // discreet applies both members' discretion to a pair. Caller holds the lock.
@@ -89,18 +99,35 @@ func (s *Service) discreet(viewer, member string) bool {
 	if hidden(v) || hidden(m) {
 		return false
 	}
+	return s.pairGates(viewer, member)
+}
+
+// crossOK applies blocks and both members' discretion (tier floor, hidden areas, partner
+// shield) to a pair that would meet through a couple: one of them is the partner of the
+// viewer or of the member. Caller holds the lock.
+func (s *Service) crossOK(a, b string) bool {
+	if a == b || s.isBlocked(a, b) || s.data[a] == nil || s.data[b] == nil {
+		return false
+	}
+	return s.pairGates(a, b)
+}
+
+// pairGates: tier floors, hidden areas (against every area the other held in the last 14
+// days, so moving doesn't get round them) and the partner shield, both ways.
+func (s *Service) pairGates(viewer, member string) bool {
+	v, m := s.data[viewer], s.data[member]
 	vp, mp := v.policy(), m.policy()
 	if m.Tier < vp.MinCounterpartyTier || v.Tier < mp.MinCounterpartyTier {
 		return false
 	}
-	vc, mc := s.areaCell(v), s.areaCell(m)
+	vc, mc := s.recentCells(v), s.recentCells(m)
 	for _, z := range vp.Zones {
-		if a, ok := areaByID(z); ok && a.Cell == mc {
+		if a, ok := areaByID(z); ok && slices.Contains(mc, a.Cell) {
 			return false
 		}
 	}
 	for _, z := range mp.Zones {
-		if a, ok := areaByID(z); ok && a.Cell == vc {
+		if a, ok := areaByID(z); ok && slices.Contains(vc, a.Cell) {
 			return false
 		}
 	}

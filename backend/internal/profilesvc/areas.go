@@ -2,6 +2,7 @@ package profilesvc
 
 import (
 	"sort"
+	"time"
 
 	"github.com/jnnseya-cpu/tryst/backend/internal/profile"
 )
@@ -59,6 +60,30 @@ func Areas() []Area {
 		return out[i].District < out[j].District
 	})
 	return out
+}
+
+const (
+	// areaCooldown: a member's area can change once a week (setting it the first time is
+	// free), so nobody can walk their area round a city to find out where others are.
+	areaCooldown = 7 * 24 * time.Hour
+	// areaMemory: hidden areas apply to every area a member held this long ago.
+	areaMemory = 14 * 24 * time.Hour
+)
+
+// areaHold is an area the member used to have, until a time.
+type areaHold struct {
+	AreaID string    `json:"area_id"`
+	Until  time.Time `json:"until"`
+}
+
+// distanceLabel is the band shown between two areas. A city-only member is shown only as
+// in their city: no band that would tell their district apart.
+func distanceLabel(viewer, member Area, cityOnly bool) string {
+	if cityOnly {
+		return "In " + member.City
+	}
+	label, _ := profile.DistanceBand(viewer.Cell, member.Cell)
+	return label
 }
 
 func areaByID(id string) (Area, bool) {

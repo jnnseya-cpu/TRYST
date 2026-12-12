@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/jnnseya-cpu/tryst/backend/internal/vendorkeys"
 )
@@ -103,6 +104,13 @@ func (s *Service) handleVendorKeySet(w http.ResponseWriter, r *http.Request) {
 		fail(w, 502, "settings_unavailable", "We couldn't save it. Nothing changed; try again in a minute.")
 		return
 	}
+	if sensitiveSetting(name) {
+		// Remember who changed it so a different lead has to apply it (D-76). Kept in the
+		// store, so a restart doesn't clear the requirement.
+		if err := s.st.Put(r.Context(), "settings_pending", name, []byte(`"`+st.ID+`"`)); err != nil {
+			log.Printf("vendor key pending record failed: %v", err)
+		}
+	}
 	s.mu.Lock()
 	s.audit(r.Context(), st.ID, "vendor_key_set", "", name)
 	s.mu.Unlock()
@@ -116,6 +124,19 @@ func (s *Service) handleVendorKeysApply(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	pending, err := s.st.All(r.Context(), "settings_pending")
+	if err != nil {
+		log.Printf("vendor keys pending read: %v", err)
+		fail(w, 502, "settings_unavailable", "We couldn't check pending changes. Nothing changed; try again in a minute.")
+		return
+	}
+	for _, d := range pending {
+		var by string
+		if json.Unmarshal(d, &by) == nil && by == st.ID {
+			fail(w, 403, "second_lead_required", "You changed a service address or webhook secret. Another safety lead has to apply it.")
+			return
+		}
+	}
 	if err := s.Settings.Apply(r.Context()); err != nil {
 		log.Printf("vendor keys apply: %v", err)
 		fail(w, 502, "settings_unavailable", "We couldn't apply the keys. Nothing changed; try again in a minute.")
@@ -124,5 +145,19 @@ func (s *Service) handleVendorKeysApply(w http.ResponseWriter, r *http.Request) 
 	s.mu.Lock()
 	s.audit(r.Context(), st.ID, "vendor_keys_apply", "", "")
 	s.mu.Unlock()
+	for name := range pending {
+		if err := s.st.Delete(r.Context(), "settings_pending", name); err != nil {
+			log.Printf("vendor keys pending clear: %v", err)
+		}
+	}
 	writeJSON(w, 202, map[string]any{"message": "Applying. Within about two minutes the app restarts with the new keys; it's offline for around 30 seconds."})
+}
+
+// sensitiveSetting is a change that could redirect member data or forge vendor callbacks:
+// a service address, the mail server, or a webhook/callback signing secret. A lead who
+// changes one can't also apply it (two-person rule, D-76).
+func sensitiveSetting(name string) bool {
+	return strings.HasSuffix(name, "_URL") || name == "SMTP_HOST" || name == "SMTP_PORT" ||
+		strings.HasSuffix(name, "_CALLBACK_SECRET") || strings.HasSuffix(name, "_WEBHOOK_SECRET") ||
+		name == "ASSURANCE_CERTS"
 }

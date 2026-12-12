@@ -8,9 +8,11 @@ import (
 
 // Moderator runs the vendor checks on an upload: synthetic-image detector, reverse-image
 // search, CSAM hash matching, nudity classification and face matching against the
-// member's verified face (03 §7.5). Provenance is read by the service itself.
+// member's verified face (03 §7.5). Provenance is read by the service itself. img is
+// always the re-encoded copy (no metadata); ref is the member's pseudonymous vendor
+// reference (Service.VendorRef), never anything that identifies them.
 type Moderator interface {
-	Check(ctx context.Context, accountID string, img []byte) (profile.Checks, error)
+	Check(ctx context.Context, ref string, img []byte) (profile.Checks, error)
 }
 
 // NoModerator is the fail-closed default: without vendors every photo waits for a person.

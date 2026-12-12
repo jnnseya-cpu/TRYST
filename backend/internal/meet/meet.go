@@ -105,7 +105,21 @@ type Session struct {
 	safetyAt  time.Time
 	emergency bool
 	ended     bool
+	wrong     int // wrong PINs entered in this session
 }
+
+// MaxWrongPINs is how many wrong PINs a session takes before it treats the next one as
+// duress: someone guessing at the member's PIN is itself a sign they need help.
+const MaxWrongPINs = 5
+
+// PINResult is what a PIN entry means. Callers must answer PINOK and PINDuress identically.
+type PINResult int
+
+const (
+	PINWrong  PINResult = iota // didn't match (and the session isn't locked yet)
+	PINOK                      // the member's check-in PIN
+	PINDuress                  // the duress PIN, or a wrong PIN once MaxWrongPINs is reached
+)
 
 func Start(p *Plan, salt []byte) *Session { return &Session{plan: p, salt: salt, lastOK: p.Start} }
 
@@ -123,6 +137,7 @@ type State struct {
 	AlertedAt        time.Time
 	SafetyAt         time.Time
 	Emergency, Ended bool
+	WrongPINs        int
 }
 
 // State snapshots the session for saving.
@@ -130,7 +145,7 @@ func (s *Session) State() State {
 	p := s.plan
 	return State{Start: p.Start, End: p.End, Every: p.CheckInEvery, Grace: p.Grace, SafetyLine: p.SafetyLine,
 		HasTrusted: p.HasTrusted, PINHash: p.pinHash, DuressHash: p.duressHash, Salt: s.salt, LastOK: s.lastOK,
-		DuressAt: s.duressAt, AlertedAt: s.alertedAt, SafetyAt: s.safetyAt, Emergency: s.emergency, Ended: s.ended}
+		DuressAt: s.duressAt, AlertedAt: s.alertedAt, SafetyAt: s.safetyAt, Emergency: s.emergency, Ended: s.ended, WrongPINs: s.wrong}
 }
 
 // Resume rebuilds a session saved with State; its timers carry on from where they were.
@@ -138,21 +153,48 @@ func Resume(st State) *Session {
 	p := &Plan{Start: st.Start, End: st.End, CheckInEvery: st.Every, Grace: st.Grace, SafetyLine: st.SafetyLine,
 		HasTrusted: st.HasTrusted, pinHash: st.PINHash, duressHash: st.DuressHash}
 	return &Session{plan: p, salt: st.Salt, lastOK: st.LastOK, duressAt: st.DuressAt, alertedAt: st.AlertedAt,
-		safetyAt: st.SafetyAt, emergency: st.Emergency, ended: st.Ended}
+		safetyAt: st.SafetyAt, emergency: st.Emergency, ended: st.Ended, wrong: st.WrongPINs}
 }
+
+// Verify checks a PIN without acting on it, except that the duress PIN, and every wrong PIN
+// from the MaxWrongPINs-th on, start duress escalation. Once a session has taken that many
+// wrong PINs it stays that way, so nothing it answers afterwards tells a guess apart.
+func (s *Session) Verify(pin string, now time.Time) PINResult {
+	h := hashPIN(s.salt, pin)
+	switch {
+	case subtle.ConstantTimeCompare(h, s.plan.duressHash) == 1:
+		s.markDuress(now)
+		return PINDuress
+	case subtle.ConstantTimeCompare(h, s.plan.pinHash) == 1:
+		if s.wrong < MaxWrongPINs {
+			s.wrong = 0
+		}
+		return PINOK
+	}
+	s.wrong++
+	if s.wrong >= MaxWrongPINs {
+		s.markDuress(now)
+		return PINDuress
+	}
+	return PINWrong
+}
+
+func (s *Session) markDuress(now time.Time) {
+	if s.duressAt.IsZero() {
+		s.duressAt = now
+	}
+}
+
+// Locked reports that the session has taken MaxWrongPINs wrong PINs.
+func (s *Session) Locked() bool { return s.wrong >= MaxWrongPINs }
 
 // CheckIn records a check-in. The screen always shows "Thanks, checked in", whichever PIN
 // was used: the person with them cannot tell a duress check-in from a normal one.
 func (s *Session) CheckIn(pin string, now time.Time) (screen string) {
-	h := hashPIN(s.salt, pin)
-	switch {
-	case subtle.ConstantTimeCompare(h, s.plan.duressHash) == 1:
-		if s.duressAt.IsZero() {
-			s.duressAt = now
-		}
-	case subtle.ConstantTimeCompare(h, s.plan.pinHash) == 1:
+	switch s.Verify(pin, now) {
+	case PINOK:
 		s.lastOK = now
-	default:
+	case PINWrong:
 		return "That PIN didn't match. Try again."
 	}
 	return "Thanks, checked in."
@@ -162,11 +204,13 @@ func (s *Session) CheckIn(pin string, now time.Time) (screen string) {
 func (s *Session) Panic() { s.emergency = true }
 
 // End closes the meet (the member confirms they are home or safe, with their check-in PIN).
-func (s *Session) End(pin string) bool {
-	if subtle.ConstantTimeCompare(hashPIN(s.salt, pin), s.plan.pinHash) == 1 {
+// A duress PIN or a wrong PIN never ends it (see Verify for how they count).
+func (s *Session) End(pin string, now time.Time) PINResult {
+	r := s.Verify(pin, now)
+	if r == PINOK {
 		s.ended = true
 	}
-	return s.ended
+	return r
 }
 
 // Tick returns the actions due at now. Call it every minute and on every event.

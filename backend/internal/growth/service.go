@@ -193,7 +193,13 @@ type Service struct {
 	actions map[string]*Action
 	pages   map[string]*Page
 	counts  map[string]int // asset|rev|day|kind
+
+	// Guide counters have their own lock and are written in batches, so public page
+	// traffic never queues behind staff work or the store (D-76).
+	countMu sync.Mutex
+	dirty   map[string]bool
 	dedup   map[string]dedupEntry
+	running map[string]bool // Idempotency-Keys whose first request is still being handled
 	state   state
 	seq     int64
 	audits  []auditEntry
@@ -203,7 +209,12 @@ type dedupEntry struct {
 	Hash   string          `json:"hash"`
 	Status int             `json:"status"`
 	Body   json.RawMessage `json:"body"`
+	At     time.Time       `json:"at,omitempty"`
 }
+
+// dedupKeep is how long an Idempotency-Key is remembered; older entries are pruned so the
+// store can't grow without bound (D-76).
+const dedupKeep = 7 * 24 * time.Hour
 
 // New loads every document; the service keeps its state in memory and runs as one copy.
 func New(ctx context.Context, st store.Store, prof *Profile, staff staffauth.Auth, now func() time.Time) (*Service, error) {
@@ -261,6 +272,9 @@ func New(ctx context.Context, st store.Store, prof *Profile, staff staffauth.Aut
 		load(kDedup, func(id string, b []byte) error {
 			var v dedupEntry
 			err := json.Unmarshal(b, &v)
+			if v.At.IsZero() {
+				v.At = s.now() // older entries: expire a week from now
+			}
 			s.dedup[id] = v
 			return err
 		}),

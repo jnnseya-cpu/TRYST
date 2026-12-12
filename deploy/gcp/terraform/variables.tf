@@ -35,6 +35,11 @@ variable "github_repo" {
   type        = string
   description = "owner/repo allowed to deploy (Workload Identity Federation)"
 }
+variable "github_repo_id" {
+  type        = string
+  default     = "1404468449" # jnnseya-cpu/TRYST; `gh api repos/<owner>/<repo> --jq .id`
+  description = "Numeric GitHub repository id allowed to deploy (survives renames, can't be re-registered)"
+}
 variable "machine_type" {
   type    = string
   default = "e2-standard-4"

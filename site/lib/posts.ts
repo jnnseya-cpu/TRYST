@@ -3,7 +3,21 @@
 // (between --- lines) carries the facts each template needs.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { marked } from "marked";
+import { Marked } from "marked";
+
+// Posts are Markdown only: raw HTML (block or inline) is dropped, never passed through, so a
+// post can't carry a script, an iframe or an event handler onto the page.
+const md = new Marked({ renderer: { html: () => "" } });
+
+/** Renders post Markdown to HTML with raw HTML removed. */
+export function renderMarkdown(body: string): string {
+  return md.parse(body, { async: false }) as string;
+}
+
+/** JSON for an inline <script type="application/ld+json">: "<" is escaped so no value can close the tag. */
+export function jsonLd(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
 
 export const TOPICS = {
   discretion: { name: "Discretion", blurb: "Who sees you, where, and when. Decided by you, enforced on every screen." },
@@ -58,7 +72,7 @@ export function parsePost(slug: string, src: string): Post {
     usp: data.usp,
     status: data.status,
     order: Number(data.order),
-    html: marked.parse(body, { async: false }) as string,
+    html: renderMarkdown(body),
     words: body.split(/\s+/).filter(Boolean).length,
   };
 }

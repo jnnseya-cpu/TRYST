@@ -245,6 +245,11 @@ func TestCouplesCosignVetoAndDissolve(t *testing.T) {
 
 	_, inv := w.do("ana", "POST", "/v1/couple/invite", `{"device_id":"device-ana-1"}`)
 	tok := inv["token"].(string)
+	// Linking and the veto mode need a fresh step-up (couple_cosign, veto_change).
+	if c, out := w.do("ben", "POST", "/v1/couple/cosign", `{"token":"`+tok+`","device_id":"device-ben-1","approved_version":1}`); c != 403 || out["code"] != "step_up_required" {
+		t.Fatalf("cosign without step-up: %d %v", c, out)
+	}
+	w.stepUp("ben", true)
 	if c, out := w.do("ben", "POST", "/v1/couple/cosign", `{"token":"`+tok+`","device_id":"device-ana-1","approved_version":1}`); c != 409 || out["code"] != "same_device_cosign" {
 		t.Fatalf("same device: %d %v", c, out)
 	}
@@ -268,6 +273,10 @@ func TestCouplesCosignVetoAndDissolve(t *testing.T) {
 		t.Fatalf("Cy's slate: %v", s)
 	}
 	// Veto mode changes only when both ask.
+	if c, _ := w.do("ana", "PUT", "/v1/couple/"+id+"/veto-mode", `{"veto_mode":"both"}`); c != 403 {
+		t.Fatal("veto change without step-up")
+	}
+	w.stepUp("ana", true)
 	_, v := w.do("ana", "PUT", "/v1/couple/"+id+"/veto-mode", `{"veto_mode":"both"}`)
 	if v["couple"].(map[string]any)["veto_mode"] != "either" {
 		t.Fatal("one partner changed the veto mode")

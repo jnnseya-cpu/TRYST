@@ -51,6 +51,30 @@ These can't be set from code. In the repository on GitHub:
    today: anyone can read the code, the security design and the launch audit. CodeQL is free
    only for public repositories; a private one needs GitHub Code Security.
 
+## After the D-76 security fixes (owner, once per environment)
+
+These changes are in code but only take effect when applied:
+
+1. **Re-apply Terraform** (`deploy/gcp/terraform`) for staging and production. Google now
+   accepts the deploy workflow's token only for repository id `1404468449`, `refs/heads/main`,
+   the GitHub environment of the same name and `.github/workflows/deploy.yml` on `main`.
+   Until it is applied the old, looser rule stays in force; after it is applied, deploys work
+   only once `main` is the default branch (H12) and both GitHub environments exist.
+2. **GitHub → Settings → Environments:** create `staging` and `production` (production with a
+   required reviewer). The deploy jobs already name them.
+3. **Cloud SQL ownership (from a machine on the private network, as the `postgres` user):**
+   for each database run `ALTER DATABASE <db> OWNER TO <svc_user>;` and
+   `REVOKE cloudsqlsuperuser FROM <svc_user>;` (users: identity_svc, profile_svc, safety_svc,
+   commerce_svc, growth_svc, keys_svc, ledger_svc). setup.sh can't reach the private address.
+4. **Off-site backup host:** give the backup key a forced command
+   (`command="rrsync -wo <backup directory>",restrict` in `authorized_keys`) and pin the host
+   key in `/root/.ssh/known_hosts` on the VM instead of accepting it on first use.
+5. **Re-run `setup.sh`**, then `fetch-secrets.sh` on the VM: the API now receives the staff
+   roster and sign-in settings, which voucher issuing needs (it answered 401 before).
+6. **A VPS without the Google load balancer:** set `PUBLISH_ADDR=127.0.0.1` (the default) and
+   put the reverse proxy on the same host; `deploy.sh` sets `0.0.0.0` only for the load
+   balancer's health checks, which Cloud Armor and the firewall restrict.
+
 ## Deliberately not automated
 
 - **Merging fixes and deploying them.** An automatic path from "a bot changed the code" to

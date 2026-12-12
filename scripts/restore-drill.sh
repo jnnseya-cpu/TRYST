@@ -9,6 +9,8 @@
 #   [BACKUP_KEY_FILE=...] [KEYS_BACKUP=<dir holding keys.dump>] \
 #   (plus the service's secrets: DATA_KEK, DSR_SIGNING_KEY, ...) scripts/restore-drill.sh <backup-dir>
 set -euo pipefail
+decrypted=() # decrypted dumps (including member keys) are removed however the drill ends (D-76)
+trap 'rm -f "${decrypted[@]}"' EXIT
 src="${1:?backup directory}"
 keys_src="${KEYS_BACKUP:-$src}"
 prefix="${DRILL_PREFIX:-tryst_drill}"
@@ -25,7 +27,7 @@ for db in identity profile keys safety commerce; do
   dir="$src"; [ "$db" = keys ] && dir="$keys_src"
   file="$dir/$db.dump"
   if [ ! -f "$file" ] && [ -f "$file.enc" ]; then
-    tmp=$(mktemp); openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:${BACKUP_KEY_FILE:?}" -in "$file.enc" -out "$tmp"; file="$tmp"
+    tmp=$(mktemp); decrypted+=("$tmp"); openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:${BACKUP_KEY_FILE:?}" -in "$file.enc" -out "$tmp"; file="$tmp"
   fi
   # Render to SQL and drop the one session setting newer client tools (PostgreSQL 17+) emit
   # that a PostgreSQL 16 server (Cloud SQL) doesn't know; stop on any other error.

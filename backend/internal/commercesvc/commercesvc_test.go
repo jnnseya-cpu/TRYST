@@ -557,3 +557,34 @@ func TestIntentKeysSpendAndRefund(t *testing.T) {
 		t.Fatal("overspent")
 	}
 }
+
+// Finding 13: Keys already spent when a payment is reversed are owed (taken from the next
+// Keys credited), and successive partial refunds each take their share.
+func TestReversalRecordsDebtAndPartialRefundsAccumulate(t *testing.T) {
+	g := newRig(t, store.NewMemory())
+	g.do("POST", "/v1/keys/purchase", "ana", map[string]any{"pack": "keys_60"})
+	ref := g.ref("ana")
+	pay := func(evt, pi string) {
+		g.send(evt, "checkout.session.completed", map[string]any{"mode": "payment", "payment_status": "paid", "client_reference_id": ref,
+			"metadata": map[string]string{"billing_ref": ref, "item": "keys_60"}, "payment_intent": pi, "amount_total": 1000})
+	}
+	pay("evt_1", "pi_1")
+	g.send("evt_r1", "charge.refunded", map[string]any{"payment_intent": "pi_1", "amount": 1000, "amount_refunded": 250})
+	g.send("evt_r2", "charge.refunded", map[string]any{"payment_intent": "pi_1", "amount": 1000, "amount_refunded": 500})
+	g.send("evt_r2b", "charge.refunded", map[string]any{"payment_intent": "pi_1", "amount": 1000, "amount_refunded": 500}) // redelivered
+	if k := g.ent("ana")["keys"].(float64); k != 30 {
+		t.Fatalf("after two partial refunds: %v", k)
+	}
+	// Spend the rest, then the payment is charged back: the 30 spent are owed.
+	if err := g.svc.SpendKeys(context.Background(), "ana", "in_1", 30); err != nil {
+		t.Fatal(err)
+	}
+	g.send("evt_x", "charge.dispute.created", map[string]any{"payment_intent": "pi_1"})
+	if k := g.ent("ana")["keys"].(float64); k != 0 {
+		t.Fatalf("after chargeback: %v", k)
+	}
+	pay("evt_2", "pi_2")
+	if k := g.ent("ana")["keys"].(float64); k != 30 {
+		t.Fatalf("debt not taken from the next purchase: %v", k)
+	}
+}

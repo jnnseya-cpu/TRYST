@@ -206,3 +206,11 @@ func TestGoogleIAP(t *testing.T) {
 		t.Fatal("IAP with an amr requirement accepted: IAP tokens carry no amr")
 	}
 }
+
+// Outside dev the signed-token mode can't be combined with the header mode (D-76).
+func TestAccessAndHeaderProxyAreExclusive(t *testing.T) {
+	a := Auth{Env: "prod", Access: &Access{}, TrustedProxies: []string{"10.0.0.1"}, Roster: map[string][]string{"a@b.c": {"lead"}}}
+	if a.Check() == nil {
+		t.Fatal("both modes accepted in production")
+	}
+}

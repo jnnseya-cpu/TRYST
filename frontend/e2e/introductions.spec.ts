@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { member } from "./helpers";
+import { member, stepUpIfAsked } from "./helpers";
 
 async function intake(p: Page, me: string, meet: string, shapes: string[]) {
   await p.goto("/introductions");
@@ -61,13 +61,16 @@ test("couples: link from two devices, veto mode needs both, either can end it", 
   await lou.getByRole("button", { name: "Look at the invitation" }).click();
   await expect(lou.getByTestId("preview")).toContainText(K);
   await lou.getByRole("button", { name: "Confirm and link" }).click();
+  await stepUpIfAsked(lou, lou.getByTestId("couple")); // linking is protected (D-76)
   await expect(lou.getByTestId("couple")).toContainText(`Linked with ${K}`);
 
   await kit.goto("/couple");
   await kit.getByRole("button", { name: "Ask for “both”" }).click();
+  await stepUpIfAsked(kit, kit.getByText("you asked for “both”"));
   await expect(kit.getByTestId("veto")).toContainText("Now: either · you asked for “both”");
   await lou.reload();
   await lou.getByRole("button", { name: "Ask for “both”" }).click();
+  await stepUpIfAsked(lou, lou.getByText("Now: both"));
   await expect(lou.getByTestId("veto")).toContainText("Now: both");
 
   await lou.getByRole("button", { name: "End our couple link" }).click();

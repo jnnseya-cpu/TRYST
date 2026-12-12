@@ -3,8 +3,9 @@
 //
 // Each member counts at most once per week, metric and city, so the cohort floor is about
 // people, not events. To know who was already counted this week it keeps a keyed token per
-// member (HMAC under a random key made for the week); when the week ends the key and the
-// tokens are discarded and only the count remains. No member id, time of day or anything
+// member (HMAC under a key for the week, derived from a server secret and never stored, so
+// the database alone can't test who was counted); when the week ends the tokens are
+// discarded and only the count remains. No member id, time of day or anything
 // else is kept, so a finished week links back to no one and holds nothing to erase.
 //
 // Export releases only complete weeks and only counts at or above the cohort floor
@@ -48,13 +49,16 @@ type Counters struct {
 	now func() time.Time
 	n   map[string]int // "2026-11-02|tonight_start|London" -> distinct members
 	cur current
+
+	secret []byte // derives each week's key; nil: a random key kept in memory only
+	mem    []byte // that in-memory key
 }
 
 // current is this week's dedup state; it is replaced, never archived, when the week ends.
 type current struct {
 	Week string          `json:"week"`
-	Key  string          `json:"key"`  // random per week
-	Seen map[string]bool `json:"seen"` // HMAC(key, member|metric|city)
+	Key  string          `json:"key,omitempty"` // legacy: no longer stored (D-76)
+	Seen map[string]bool `json:"seen"`          // HMAC(key, member|metric|city)
 }
 
 type saved struct {
@@ -74,9 +78,35 @@ func New(ctx context.Context, st store.Store, now func() time.Time) *Counters {
 			log.Printf("growth counts: %v", err)
 		} else if sv.Counts != nil {
 			c.n, c.cur = sv.Counts, sv.Current
+			c.cur.Key = "" // never use a key read back from the database
 		}
 	}
 	return c
+}
+
+// SetSecret sets the server secret each week's key is derived from (D-76). Without one
+// the key is random and held in memory, so a restart may count a member twice in a week.
+func (c *Counters) SetSecret(secret []byte) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.secret = append([]byte(nil), secret...)
+}
+
+// weekKey is the dedup key for week. Caller holds c.mu.
+func (c *Counters) weekKey(week string) []byte {
+	if len(c.secret) > 0 {
+		m := hmac.New(sha256.New, c.secret)
+		m.Write([]byte("tryst-growth-week/v1|" + week))
+		return m.Sum(nil)
+	}
+	if c.mem == nil {
+		c.mem = make([]byte, 32)
+		_, _ = rand.Read(c.mem)
+	}
+	return c.mem
 }
 
 // weekStart is the Monday 00:00 UTC that starts t's week.
@@ -95,13 +125,16 @@ func (c *Counters) Inc(metric, city, member string) {
 	defer c.mu.Unlock()
 	now := c.now()
 	week := weekStart(now).Format("2006-01-02")
-	if c.cur.Week != week { // a new week: the old key and tokens are dropped
-		k := make([]byte, 32)
-		_, _ = rand.Read(k)
-		c.cur = current{Week: week, Key: hex.EncodeToString(k), Seen: map[string]bool{}}
+	if c.cur.Week != week { // a new week: the old tokens are dropped
+		c.cur = current{Week: week, Seen: map[string]bool{}}
+		if len(c.secret) == 0 {
+			c.mem = nil
+		}
 	}
-	key, _ := hex.DecodeString(c.cur.Key)
-	m := hmac.New(sha256.New, key)
+	if c.cur.Seen == nil {
+		c.cur.Seen = map[string]bool{}
+	}
+	m := hmac.New(sha256.New, c.weekKey(week))
 	m.Write([]byte(member + "|" + metric + "|" + city))
 	tok := hex.EncodeToString(m.Sum(nil))[:32]
 	if c.cur.Seen[tok] {

@@ -770,11 +770,41 @@ func (s *Service) CreatePage(ctx context.Context, assetID, actor string) (*Page,
 // Count records one anonymous event (a guide view or a join click). No cookie, no address,
 // no identifier: a count per page revision and day.
 func (s *Service) Count(ctx context.Context, assetID string, rev int, kind string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	k := fmt.Sprintf("%s|%d|%s|%s", assetID, rev, s.now().UTC().Format("2006-01-02"), kind)
+	s.countMu.Lock()
+	defer s.countMu.Unlock()
+	if s.counts[k] == 0 && len(s.counts) >= maxCountKeys {
+		return // a flood of unknown pages can't grow memory without bound
+	}
 	s.counts[k]++
-	_ = s.put(ctx, kCount, k, s.counts[k])
+	if s.dirty == nil {
+		s.dirty = map[string]bool{}
+	}
+	s.dirty[k] = true
+}
+
+const maxCountKeys = 100_000
+
+// FlushCounts writes changed guide counters. Call it every few seconds and at shutdown;
+// a crash loses at most the counts since the last flush.
+func (s *Service) FlushCounts(ctx context.Context) {
+	s.countMu.Lock()
+	batch := make(map[string]int, len(s.dirty))
+	for k := range s.dirty {
+		batch[k] = s.counts[k]
+	}
+	s.dirty = nil
+	s.countMu.Unlock()
+	for k, n := range batch {
+		if err := s.put(ctx, kCount, k, n); err != nil {
+			s.countMu.Lock()
+			if s.dirty == nil {
+				s.dirty = map[string]bool{}
+			}
+			s.dirty[k] = true // retry next flush
+			s.countMu.Unlock()
+		}
+	}
 }
 
 const suppressBelow = 10
@@ -818,7 +848,13 @@ func (s *Service) Report(experimentID string) (map[string]any, error) {
 	day := func(t time.Time) string { return t.UTC().Format("2006-01-02") }
 	from, split, to := day(applied.Add(-time.Duration(e.BaselineDays)*24*time.Hour)), day(*applied), day(s.now())
 	var v0, c0, v1, c1 int
+	s.countMu.Lock()
+	counts := make(map[string]int, len(s.counts))
 	for k, n := range s.counts {
+		counts[k] = n
+	}
+	s.countMu.Unlock()
+	for k, n := range counts {
 		parts := strings.Split(k, "|")
 		if len(parts) != 4 || !slices.Contains(e.AssetIDs, parts[0]) {
 			continue
