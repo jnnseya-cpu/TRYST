@@ -270,3 +270,10 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 - `test:web:site/test/render.test.ts: drops raw block and inline HTML`
 - `test:web:site/test/render.test.ts: escapes < in JSON-LD`
 - `test:web:site/test/render.test.ts: keeps ordinary Markdown and escapes text`
+
+## 2026-12-12: Go toolchain 1.26.12 for GO-2026-7051 and GO-2026-7052 (net/http)
+1236 locked items. Removed 0, changed 1, added 0.
+
+**Changed:**
+
+- `build:backend/go.mod`
