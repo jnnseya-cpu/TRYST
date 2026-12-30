@@ -228,7 +228,8 @@
   "build:site/package.json": "e665b79ab8636213",
   "build:site/vercel.json": "ba00577e66edd07f",
   "doc:docs/launch/README.md": "0700147e167b7ab1",
-  "doc:docs/launch/legal-review-pack.md": "12c15e2b263ea81d",
+  "doc:docs/launch/legal-review-pack.md": "d3b430d6e41798b0",
+  "doc:docs/launch/privacy-notice-draft.md": "65192ebf21b11a81",
   "doc:docs/launch/sunday-launch.md": "51661961fdf6c7c0",
   "doc:docs/launch/vendor-checklist.md": "95fb98e303ac7692",
   "doc:docs/runbooks/deploy.md": "61a87b9fe7002e73",
@@ -356,7 +357,7 @@
   "post:the-handshake.md": "4f33a5b2f4e11e0d",
   "post:tonight.md": "88459ed30843c920",
   "post:tryst-plus-honest-pricing.md": "fd0927112d4f1b55",
-  "post:two-checks-every-sign-in.md": "9c47404e3ebac188",
+  "post:two-checks-every-sign-in.md": "4a46ef3f56080ac8",
   "price:£0 in frontend/app/page.tsx": "present",
   "price:£14.99 in frontend/app/page.tsx": "present",
   "price:£14.99 in site/content/posts/tryst-plus-honest-pricing.md": "present",
@@ -1239,5 +1240,5 @@
   "vendor-key:STRIPE_SECRET_KEY": "d031e4ce387a815d",
   "vendor-key:STRIPE_WEBHOOK_SECRET": "f2badfc6632b4d40"
  },
- "count": 1238
+ "count": 1239
 }

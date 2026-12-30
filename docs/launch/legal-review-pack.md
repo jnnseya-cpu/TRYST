@@ -12,7 +12,7 @@ ENVOY, GHOST, Keys packs and the deposit built but not sold (D-60).
 | Document | Where |
 |---|---|
 | Terms of Service draft (incl. Community Rules, Safety Policy references) | `docs/spec/05_Terms_of_Service_draft.md` |
-| Privacy notice | To be written from 02 §7 (retention), §4 (data model) and this pack |
+| Privacy notice | Draft v0.1: [privacy-notice-draft.md](privacy-notice-draft.md) (written from 02 §7, §4, the code at D-76 and this pack; open points in its annex) |
 | DPIA | To be completed: large-scale special-category data, systematic evaluation, biometrics (01 §14.2) |
 | Online Safety Act risk assessments (illegal content; children's access) | To be completed from 03 §7 (safety), FR-123, FR-124 |
 | Records of processing (Art. 30) | From the vendor list in [vendor-checklist.md](vendor-checklist.md) |

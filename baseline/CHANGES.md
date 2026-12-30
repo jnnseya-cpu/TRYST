@@ -314,3 +314,15 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 **Added:**
 
 - `test:go:backend/internal/profilesvc.TestRetentionSweepDeletesAreaHistoryAndOldLists`
+
+## 2026-12-30: Privacy notice draft v0.1 for counsel (docs/launch/privacy-notice-draft.md); legal pack points to it; journal: removed untrue phone-number sign-up line (sign-up is by email at launch, D-67)
+1239 locked items. Removed 0, changed 2, added 1.
+
+**Changed:**
+
+- `doc:docs/launch/legal-review-pack.md`
+- `post:two-checks-every-sign-in.md`
+
+**Added:**
+
+- `doc:docs/launch/privacy-notice-draft.md`

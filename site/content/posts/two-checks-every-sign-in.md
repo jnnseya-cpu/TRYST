@@ -23,7 +23,7 @@ Every sign-in needs **two separate checks**, and the second always comes from so
 
 If you withdraw your consent to face checks, the face check at sign-in won't run until you give it again; you're asked for it instead.
 
-You join with a UK (+44) or Irish (+353) phone number. Your email address proves who you are once, when you join. After that it can never sign you in or add a device. Five wrong attempts lock the account for 15 minutes, and you can see your sign-ins for the last 90 days, day by day, split by phone and computer, from your account.
+Your email address proves who you are once, when you join. After that it can never sign you in or add a device. Five wrong attempts lock the account for 15 minutes, and you can see your sign-ins for the last 90 days, day by day, split by phone and computer, from your account.
 
 ## Why it's different
 
