@@ -326,3 +326,10 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 **Added:**
 
 - `doc:docs/launch/privacy-notice-draft.md`
+
+## 2026-12-30: Patch new advisories: vite GHSA-p4f5-76q4-ffq7 and semver GHSA-rfgr-cjwv-66j6 (npm audit fix, site and frontend lockfiles); web image upgrades Alpine packages (busybox CVE-2026-124747)
+1239 locked items. Removed 0, changed 1, added 0.
+
+**Changed:**
+
+- `build:frontend/Dockerfile`

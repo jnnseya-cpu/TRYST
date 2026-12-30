@@ -218,7 +218,7 @@
   "build:deploy/hostinger/uptime-check.sh": "078677bc5990f58f",
   "build:deploy/monitoring/alerts.yml": "6e0e597dbe15db1c",
   "build:deploy/monitoring/prometheus.yml": "9bad62b79a6a362a",
-  "build:frontend/Dockerfile": "c608957ae4927f1e",
+  "build:frontend/Dockerfile": "190a5b50043993bd",
   "build:frontend/next.config.ts": "02a7e6bc5970707d",
   "build:frontend/package.json": "74b505579bbb9beb",
   "build:scripts/backup.sh": "7f63d9a87a355dfc",

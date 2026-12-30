@@ -31,6 +31,8 @@ ARG NODE_MIN
 RUN node -e 'const [a,b,c]=process.versions.node.split(".").map(Number),[x,y,z]=process.argv[1].split(".").map(Number);if(a!==x||b<y||(b===y&&c<z)){console.error("Node "+process.versions.node+" is older than "+process.argv[1]+": pull a patched base image");process.exit(1)}' "$NODE_MIN"
 # The server needs only node: drop the package managers (and their dependency trees, where
 # scanners find advisories) from the runtime image.
+# Patched Alpine packages (busybox and friends) land before the base image is rebuilt.
+RUN apk upgrade --no-cache
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
