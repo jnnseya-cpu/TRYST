@@ -792,6 +792,8 @@ This table is canonical; 03 and 04 implement it, and the ToS (cl. 15) and Privac
 | Panic-preserved location/evidence | As required by emergency services | — | **Declared exception** (ToS cl. 20; P7) |
 | B2 login face reference (v1.2) | Life of account; held by the provider, not TRYST | — | Deleted at the provider on erasure; deletion receipt included in `completion_proof` |
 | Auth events | 90 d, IP truncated | — | TTL |
+| Area history (areas a member held, with the date they left each) | 14 d after leaving the area | Export | Kept so a hidden area also covers someone who has just moved; deleted by an hourly sweep, and on erasure (D-76) |
+| Daily introductions list (who was shown to the member that day) | Until the end of that day (UTC) | Export (the count) | Kept so the list can't be refreshed for more introductions; deleted by an hourly sweep once the day ends, and on erasure (D-76) |
 | Backups | 35 d rolling, disclosed in the Privacy Notice | — | Stored under per-member keys, so an erased member's data in backups is undecryptable from the moment of erasure |
 
 **Account deletion:**

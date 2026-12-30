@@ -46,6 +46,23 @@ Q1 to Q16 stand as written in 05 §29. The build has added facts that bear on th
 | N9 | Reporting confirmed child sexual exploitation to the NCA: confirm the statutory regime and commencement, and the 24-hour internal deadline (D-59) | FR-123 |
 | N10 | The ban list keyed by document code survives erasure as the declared exception in ToS 15.3; confirm the Sch. 1 condition (overlaps Q1) | D-61 |
 
+### Privacy notice lines added in D-76
+
+Two records were added to limit abuse and are in the retention table (02 §7). The privacy
+notice should say, in plain words:
+
+- **Area history.** "When you change your area, we keep the area you left for 14 days, so
+  that anyone who has hidden that area still doesn't see you straight after a move. Then we
+  delete it." Purpose: honouring other members' hidden areas (their safety and privacy).
+  Proposed lawful basis: legitimate interests; counsel to confirm.
+- **Daily introductions list.** "We keep the list of people shown to you each day until the
+  day ends, so the list can't be refreshed to show you more people. Then we delete it."
+  Purpose: preventing members' profiles being harvested. Proposed lawful basis: contract
+  (providing a fixed daily list) or legitimate interests; counsel to confirm.
+
+Both appear in the member's data download and are deleted when the account is deleted.
+Neither is shown to other members or used to rank anyone.
+
 ## 4. Contracts counsel should see
 
 The data processing agreements and security schedules in [vendor-checklist.md](vendor-checklist.md),

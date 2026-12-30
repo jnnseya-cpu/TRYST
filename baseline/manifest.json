@@ -228,7 +228,7 @@
   "build:site/package.json": "e665b79ab8636213",
   "build:site/vercel.json": "ba00577e66edd07f",
   "doc:docs/launch/README.md": "0700147e167b7ab1",
-  "doc:docs/launch/legal-review-pack.md": "b2ecd6c6ea1b90ef",
+  "doc:docs/launch/legal-review-pack.md": "12c15e2b263ea81d",
   "doc:docs/launch/sunday-launch.md": "51661961fdf6c7c0",
   "doc:docs/launch/vendor-checklist.md": "95fb98e303ac7692",
   "doc:docs/runbooks/deploy.md": "61a87b9fe7002e73",
@@ -241,7 +241,7 @@
   "doc:docs/security/testing.md": "da15256ac10cb577",
   "doc:docs/spec/00_README.md": "c1de7046252d0dab",
   "doc:docs/spec/01_Product.md": "b22eeac9aeb62714",
-  "doc:docs/spec/02_Shared_Contracts.md": "c91b390b903e2d49",
+  "doc:docs/spec/02_Shared_Contracts.md": "d59e450c043c7b37",
   "doc:docs/spec/03_Backend.md": "24310b0ed5184549",
   "doc:docs/spec/04_Frontend.md": "4acdee89dd8fa0bb",
   "doc:docs/spec/05_Terms_of_Service_draft.md": "4928c85fe9ddb3ef",
@@ -1049,6 +1049,7 @@
   "test:go:backend/internal/profilesvc.TestProfileRestartPostgres": "present",
   "test:go:backend/internal/profilesvc.TestRejectsTinyAndNonImages": "present",
   "test:go:backend/internal/profilesvc.TestRetentionShortestWinsAndMessagesExpire": "present",
+  "test:go:backend/internal/profilesvc.TestRetentionSweepDeletesAreaHistoryAndOldLists": "present",
   "test:go:backend/internal/profilesvc.TestSafetyRestartNeedsCurrentPIN": "present",
   "test:go:backend/internal/profilesvc.TestShorterRetentionAndTheSweepReachEveryMessage": "present",
   "test:go:backend/internal/profilesvc.TestSignInRequired": "present",
@@ -1238,5 +1239,5 @@
   "vendor-key:STRIPE_SECRET_KEY": "d031e4ce387a815d",
   "vendor-key:STRIPE_WEBHOOK_SECRET": "f2badfc6632b4d40"
  },
- "count": 1237
+ "count": 1238
 }

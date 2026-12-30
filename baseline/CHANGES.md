@@ -302,3 +302,15 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 **Added:**
 
 - `post:how-we-look-after-your-account.md`
+
+## 2026-12-30: Privacy: area history (14 d) and daily introductions list (until day end) in the 02 §7 retention table and the legal pack; hourly sweep enforces both; both in the data export
+1238 locked items. Removed 0, changed 2, added 1.
+
+**Changed:**
+
+- `doc:docs/launch/legal-review-pack.md`
+- `doc:docs/spec/02_Shared_Contracts.md`
+
+**Added:**
+
+- `test:go:backend/internal/profilesvc.TestRetentionSweepDeletesAreaHistoryAndOldLists`

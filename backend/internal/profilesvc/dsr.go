@@ -27,6 +27,16 @@ func (s *Service) Export(ctx context.Context, account string) (any, error) {
 			area = a.Label(p.CityOnly)
 		}
 		out["profile"] = map[string]any{"display_name": p.DisplayName, "area": area, "city_only": p.CityOnly, "birth_year_month": p.BirthYM}
+		var held []map[string]any // areas held in the last 14 days (hidden areas cover them)
+		for _, h := range p.AreaHistory {
+			if a, ok := areaByID(h.AreaID); ok {
+				held = append(held, map[string]any{"area": a.Label(false), "until": h.Until})
+			}
+		}
+		out["area_history"] = held
+		if ds := s.in.slates[account]; ds != nil {
+			out["daily_list"] = map[string]any{"day": ds.Day, "introductions": len(ds.IDs)}
+		}
 		out["discretion"] = map[string]any{"status": s.discretionView(p)["status"], "policy": p.policy(), "history": p.PolicyHistory,
 			"partner_shield_entries": len(p.Shield), "partner_shield_note": "Stored only as keyed one-way codes; the contacts can't be shown back."}
 	}

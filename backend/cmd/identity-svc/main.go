@@ -449,6 +449,7 @@ func serve(a *app) {
 	go func() {
 		for range time.Tick(time.Hour) {
 			prof.SweepMessages(context.Background())
+			prof.SweepRetention(context.Background()) // area history 14 d, daily list 1 day (02 §7)
 		}
 	}()
 	root := routes(a)
