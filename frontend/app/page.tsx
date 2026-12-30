@@ -217,6 +217,39 @@ export default async function Home() {
         </div>
       </section>
 
+      {/* VII b. Behind the app */}
+      <section className="lp-section">
+        <div className="lp-wrap">
+          <p className="eyebrow">Behind the app</p>
+          <h2>No single person, no single mistake.</h2>
+          <div className="lp-grid3">
+            <article className="lp-principle">
+              <span className="num">I</span>
+              <h3>We can&rsquo;t read your messages</h3>
+              <p>
+                They&rsquo;re encrypted on your devices. If you report a conversation, our safety team sees only the
+                messages you choose to send.
+              </p>
+            </article>
+            <article className="lp-principle">
+              <span className="num">II</span>
+              <h3>Two people for serious decisions</h3>
+              <p>
+                A permanent removal needs a second moderator, and overturning one needs two senior reviewers. Every staff
+                action is recorded in a signed log.
+              </p>
+            </article>
+            <article className="lp-principle">
+              <span className="num">III</span>
+              <h3>Every change checked</h3>
+              <p>
+                Each change to TRYST is tested and scanned for known weaknesses, reviewed by a person, and approved a
+                second time before it reaches members.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
       {/* VIII. Membership */}
       <section className="lp-section" id="membership">
         <div className="lp-wrap">

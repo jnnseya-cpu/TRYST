@@ -277,3 +277,28 @@ Every change to what has been built, with the reason. Written by `scripts/baseli
 **Changed:**
 
 - `build:backend/go.mod`
+
+## 2026-12-30: Public information refresh after D-76: 14 feature posts updated, new 'Behind the app' post, home and landing amplified, search/social metadata, updated dates, SECURITY.md
+1237 locked items. Removed 0, changed 15, added 1.
+
+**Changed:**
+
+- `build:scripts/backup.sh`
+- `post:account-recovery-without-a-back-door.md`
+- `post:couples.md`
+- `post:daily-introductions.md`
+- `post:download-or-delete-for-good.md`
+- `post:emergency-lock.md`
+- `post:end-to-end-encrypted-messages.md`
+- `post:hidden-areas.md`
+- `post:meet-check-ins-and-duress-pin.md`
+- `post:photos-on-your-terms.md`
+- `post:quick-exit-and-burn.md`
+- `post:report-block-and-fair-moderation.md`
+- `post:step-up-and-your-devices.md`
+- `post:tonight.md`
+- `post:two-checks-every-sign-in.md`
+
+**Added:**
+
+- `post:how-we-look-after-your-account.md`

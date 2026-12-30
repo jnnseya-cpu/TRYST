@@ -35,6 +35,7 @@ export type Post = {
   title: string;
   description: string; // meta description, 70–160 characters
   date: string; // YYYY-MM-DD
+  updated?: string; // YYYY-MM-DD, when the feature or the post last changed (optional)
   topic: Topic;
   usp: string; // the one line that sells it
   status: "live" | "coming";
@@ -63,11 +64,15 @@ export function parsePost(slug: string, src: string): Post {
   }
   if (!(data.topic in TOPICS)) throw new Error(`${slug}: unknown topic ${data.topic}`);
   if (data.status !== "live" && data.status !== "coming") throw new Error(`${slug}: status is live or coming`);
+  if (data.updated && (!/^\d{4}-\d{2}-\d{2}$/.test(data.updated) || data.updated < data.date)) {
+    throw new Error(`${slug}: updated is a YYYY-MM-DD date on or after date`);
+  }
   return {
     slug,
     title: data.title,
     description: data.description,
     date: data.date,
+    ...(data.updated ? { updated: data.updated } : {}),
     topic: data.topic as Topic,
     usp: data.usp,
     status: data.status,
@@ -105,3 +110,14 @@ export function related(p: Post): Post[] {
 }
 
 export const minutes = (p: Post) => Math.max(1, Math.round(p.words / 220));
+
+/** The date a post last changed: its update date if it has one, else its publication date. */
+export const lastChanged = (p: Post) => p.updated ?? p.date;
+
+/** Posts newest-changed first. */
+export const recentlyChanged = (n: number) =>
+  [...allPosts()].filter((p) => p.status === "live").sort((a, b) => lastChanged(b).localeCompare(lastChanged(a)) || b.date.localeCompare(a.date) || a.order - b.order).slice(0, n);
+
+/** "30 December 2026" */
+export const longDate = (d: string) =>
+  new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });

@@ -2,6 +2,7 @@
 title: "Photos on your terms"
 description: Location is stripped on your device before upload, computer-generated images are refused, and you decide which photos are shown and which stay blurred.
 date: 2026-10-22
+updated: 2026-12-30
 topic: discretion
 usp: Your photos lose their hidden location data before they ever leave your phone, and blurred photos are never sent to anyone.
 status: live
@@ -15,7 +16,7 @@ Phone photos carry hidden data, often including GPS coordinates. Many services s
 
 ## How it works
 
-- **Location is stripped on your device**, before upload. Then the server re-encodes every photo, dropping any remaining hidden data.
+- **Location is stripped on your device**, before upload. Then the server re-encodes every photo, dropping any remaining hidden data, before any checking service sees it. Those services get the picture only, without hidden details such as location or camera.
 - **Computer-generated images are refused**, and every accepted photo passes our review rules. Refused photos are never stored.
 - **Your main photo** must meet the main-photo rules, because it's what other members see first.
 - **Up to ten photos**, in the order you choose.

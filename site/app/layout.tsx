@@ -13,8 +13,15 @@ export const metadata: Metadata = {
   title: { default: `${SITE_NAME}: ${TAGLINE}`, template: `%s · ${SITE_NAME}` },
   description: "How TRYST works, feature by feature: discreet introductions for verified adults, with the privacy and safety tools behind them explained plainly.",
   referrer: "no-referrer",
-  alternates: { types: { "application/rss+xml": "/feed.xml" } },
-  openGraph: { siteName: SITE_NAME, type: "website", locale: "en_GB" },
+  openGraph: {
+    siteName: SITE_NAME, type: "website", locale: "en_GB", url: "/",
+    title: `${SITE_NAME}: ${TAGLINE}`,
+    description: "Discreet introductions for identity-checked adults in the UK, with every privacy and safety tool explained plainly.",
+    images: [{ url: "/brand/tryst-logo-512.png", width: 512, height: 512, alt: "TRYST" }],
+  },
+  twitter: { card: "summary", images: ["/brand/tryst-logo-512.png"] },
+  alternates: { canonical: "/", types: { "application/rss+xml": "/feed.xml" } },
+  formatDetection: { telephone: false, email: false, address: false },
 };
 
 export const viewport: Viewport = { themeColor: "#0B0607", colorScheme: "dark" };

@@ -2,6 +2,7 @@
 title: "Quick exit and Burn: gone in a second"
 description: Every page has a Leave button, and pressing Escape twice leaves instantly. Burn signs you out on every device and wipes TRYST from this one.
 date: 2026-10-22
+updated: 2026-12-30
 topic: discretion
 usp: Escape twice swaps TRYST for a weather page, and Burn signs you out everywhere, with no extra check to slow you down.
 status: live
@@ -20,12 +21,17 @@ Closing a tab leaves it in your history and one tap away from reopening. Signing
 - Every page has a **Leave** button in the corner, on the app and on this journal.
 - **Press Escape twice** on a keyboard and you leave instantly.
 - The page hides immediately and is **replaced** by a neutral weather page, so pressing Back once doesn't bring TRYST back.
+- As it leaves, it also **signs you out** in the background.
 
 **Burn**
 
 - **Signs you out on every device** at once.
-- **Wipes TRYST's data from this device**, including the keys your messages are encrypted with.
+- **Wipes TRYST's data from this browser**: the keys your messages are encrypted with, offline copies of pages and the notification subscription. Your old devices stop being able to read new messages.
 - It's never blocked by an extra check: like Panic, reporting and cancelling, Burn always works first time.
+
+**Sign out and forget this device**
+
+- On your account page. It signs you out here and wipes the same data from this browser, so messages already received can't be read here again. Your other devices aren't touched.
 
 ## Why it's different
 

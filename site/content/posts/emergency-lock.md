@@ -2,6 +2,7 @@
 title: "The emergency lock: lock your account without your phone"
 description: If your phone is taken, lock TRYST from any browser with your email and a one-time code you got when you joined. No sign-in needed.
 date: 2026-10-22
+updated: 2026-12-30
 topic: security
 usp: Your account can be locked from any browser in seconds, even when the phone that signs you in is in someone else's hands.
 status: live
@@ -18,12 +19,12 @@ Locking an account normally means signing in to it, which needs the very device 
 - When you join, TRYST shows you a **one-time emergency code**, once. Keep it somewhere only you can reach.
 - If your phone is taken, go to the lock page **from any browser**, enter your email and the code. **No sign-in needed.**
 - The account is locked at once:
-  - every session is signed out;
+  - every session is signed out, and your old devices stop being able to read new [messages](/blog/end-to-end-encrypted-messages/);
   - nobody can sign in, not even with your passkeys;
   - your profile and photos are hidden from everyone.
 - To unlock, you [recover the account](/blog/account-recovery-without-a-back-door/), proving it's you with your ID. Recovery issues a **new** emergency code, because the old one may be known.
 
-The lock page gives **the same answer whatever is entered**, and allows only five attempts a day per email, so it can't be used to find out whether someone has an account.
+The lock page gives **the same answer whatever is entered**, so it can't be used to find out whether someone has an account. Only wrong codes are limited, to five a day per email. A correct code always locks, even if someone else has been trying codes, so nobody can use up your attempts to stop you.
 
 ## Why it's different
 

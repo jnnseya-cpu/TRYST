@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { allPosts, getPost, jsonLd, minutes, related, TOPICS } from "@/lib/posts";
+import { allPosts, getPost, jsonLd, lastChanged, longDate, minutes, related, TOPICS } from "@/lib/posts";
 import { SITE_NAME, SITE_URL } from "@/lib/site";
 import { PostCard } from "@/components/PostCard";
 import { JoinButton } from "@/components/JoinButton";
@@ -19,7 +19,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     title: p.title,
     description: p.description,
     alternates: { canonical: `/blog/${p.slug}/` },
-    openGraph: { title: p.title, description: p.description, type: "article", publishedTime: p.date, url: `/blog/${p.slug}/` },
+    openGraph: {
+      title: p.title, description: p.description, type: "article", siteName: SITE_NAME, locale: "en_GB",
+      publishedTime: p.date, modifiedTime: lastChanged(p), url: `/blog/${p.slug}/`, section: TOPICS[p.topic].name,
+      images: [{ url: "/brand/tryst-logo-512.png", width: 512, height: 512, alt: "TRYST" }],
+    },
+    twitter: { card: "summary", title: p.title, description: p.description, images: ["/brand/tryst-logo-512.png"] },
   };
 }
 
@@ -32,6 +37,10 @@ export default async function PostPage({ params }: Props) {
     headline: p.title,
     description: p.description,
     datePublished: p.date,
+    dateModified: lastChanged(p),
+    inLanguage: "en-GB",
+    image: `${SITE_URL}/brand/tryst-logo-512.png`,
+    author: { "@type": "Organization", name: SITE_NAME, url: SITE_URL },
     articleSection: TOPICS[p.topic].name,
     mainEntityOfPage: `${SITE_URL}/blog/${p.slug}/`,
     publisher: { "@type": "Organization", name: SITE_NAME, logo: { "@type": "ImageObject", url: `${SITE_URL}/brand/tryst-logo-512.png` } },
@@ -41,6 +50,7 @@ export default async function PostPage({ params }: Props) {
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(ld) }} />
       <p className="eyebrow">
         <a href={`/topics/${p.topic}/`}>{TOPICS[p.topic].name}</a> · {minutes(p)} min read
+        {p.updated && <> · <time dateTime={p.updated}>Updated {longDate(p.updated)}</time></>}
         {p.status === "coming" && <span className="badge">Coming later</span>}
       </p>
       <h1>{p.title}</h1>

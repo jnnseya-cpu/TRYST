@@ -40,3 +40,14 @@ scanning (CodeQL) and fuzzing of the parsers that face the outside. The same che
 night against the newest advisories; a failure opens a GitHub issue automatically.
 Dependabot opens a pull request for every vulnerable or outdated dependency. A person reviews
 and merges every fix, and production deploys need a second approval.
+
+## How the system is built to limit damage (D-76)
+
+The whole system was reviewed area by area (sign-in, member data, staff console and internal
+services, browser, infrastructure) and every finding was fixed with a regression test or
+recorded as open in the decisions log (`docs/spec/06_Decisions_and_Changes.md`, D-76).
+Among the results: deploys run only from `main` in this repository and Google trusts nothing
+else; containers run with no extra privileges and only the safety service can reach cloud
+metadata; staff console requests must come from the console itself; permanent removals,
+their reversal and changes to where member data goes each need a second person; the staff
+audit log is hash-chained and signed; internal service calls can't be replayed.

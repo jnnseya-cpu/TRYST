@@ -26,8 +26,13 @@ topic: discretion | security | verification | connections | safety | data | memb
 usp: One line, at most 140 characters, that says why it's different.
 status: live | coming
 order: 27
+updated: 2026-12-30   # optional: when the feature or post last changed
 ---
 ```
+
+Set `updated` whenever a post changes because the feature did: it shows as "Updated …" on
+the post, feeds "Recently updated" on the home page, and goes into the sitemap, the RSS
+feed and the page's structured data so search engines see fresh content.
 
 The body must include a `## Why it's different` section (the selling point) and a
 `## What it doesn't do` section (the honest limits).

@@ -6,8 +6,8 @@
 #   BACKUP_DIR=/backups DATABASE_URL_IDENTITY=... (all six) scripts/backup.sh
 #
 # Optional:
-#   BACKUP_KEY_FILE   passphrase file; every dump is encrypted (AES-256, PBKDF2) and the
-#                     plaintext removed
+#   BACKUP_KEY_FILE   passphrase file; every dump is streamed straight into an encrypted
+#                     file (AES-256, PBKDF2), so no plaintext copy is ever written
 #   KEYS_BACKUP_DIR   separate destination for the key database, which has its own,
 #                     shorter retention (7 days) so crypto-erasure reaches backups quickly
 # The erasure ledger is backed up too, but restores always use the live ledger.

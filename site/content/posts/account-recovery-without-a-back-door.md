@@ -2,6 +2,7 @@
 title: "Account recovery with no back door"
 description: Lost every device? Recover with a face check and the same ID you verified with, then a 24-hour wait that your account can cancel. Nobody at TRYST can skip it.
 date: 2026-10-22
+updated: 2026-12-30
 topic: security
 usp: Recovery proves it's you with your ID and gives you 24 hours to stop it, and no TRYST employee can ever recover an account for anyone.
 status: live
@@ -15,8 +16,8 @@ Most "forgot password" flows hand control to whoever can read your email or rece
 
 ## How it works
 
-1. **Start recovery** with the email on your account. The answer looks the same whether or not an account exists.
-2. **Face check**, then an **ID check with the same document** you verified with. A different document ends the attempt at once.
+1. **Start recovery** with the email on your account. The answer looks the same whether or not an account exists. Starting recovery is limited to three times a day per email from one place, and 30 a day from one place, so a stranger using up attempts elsewhere can't stop you recovering.
+2. **Face check**, then an **ID check with the same document** you verified with. A different document ends the attempt at once. If you've withdrawn consent to face checks, you're asked to give it again rather than the check running without it.
 3. **A 24-hour wait.** Your account is told when recovery starts and again when the wait begins. **Any device still signed in can cancel it**, so if it isn't you, you stop it.
 4. **After the wait**, every old passkey and session is revoked, and you have 15 minutes to add a new passkey on your new device. Then you sign in as normal.
 
